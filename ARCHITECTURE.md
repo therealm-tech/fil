@@ -60,7 +60,8 @@ agent corrects itself without asking the user.
 
 - Topic names are unique, whatever the case of their ASCII letters.
 - A session is known only once it was assigned, by itself. An id fil never saw is refused.
-- Opening a new database is safe from several processes at once.
+- Opening the database, migrations included, happens one process at a time, under a file lock next
+  to it. SQLite alone lets two processes that open a new database at once fail each other.
 - Logs go to stderr: stdout carries the protocol.
 
 ## Limitations

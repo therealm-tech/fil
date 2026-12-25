@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
@@ -16,8 +17,8 @@ pub enum StoreError {
     Database(#[from] sqlx::Error),
     #[error("the database could not be migrated: {0}")]
     Migration(#[from] MigrateError),
-    #[error("the database directory could not be created: {0}")]
-    Directory(#[from] std::io::Error),
+    #[error("the database files could not be prepared: {0}")]
+    Files(#[from] std::io::Error),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
@@ -47,23 +48,32 @@ pub struct Store {
     pool: SqlitePool,
 }
 
+/// Held until the file is dropped.
+async fn lock(path: PathBuf) -> std::io::Result<File> {
+    tokio::task::spawn_blocking(move || {
+        let file = File::create(path)?;
+        file.lock()?;
+        Ok(file)
+    })
+    .await?
+}
+
 impl Store {
     pub async fn open(path: &Path) -> Result<Self, StoreError> {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
+        // Every session runs a process of its own. Without this lock, two of them opening a new
+        // database at once fail with "database is locked" while it switches to WAL, or on each
+        // other's migrations, which sqlx does not lock on SQLite.
+        let opening = lock(path.with_extension("lock")).await?;
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal);
         let pool = SqlitePool::connect_with(options).await?;
-        // Every session runs a process of its own, and sqlx takes no migration lock on SQLite: of
-        // two processes migrating at once, the loser fails on what the winner just created. By its
-        // second run there is nothing left to apply.
-        if let Err(error) = MIGRATIONS.run(&pool).await {
-            tracing::debug!(%error, "migrating again");
-            MIGRATIONS.run(&pool).await?;
-        }
+        MIGRATIONS.run(&pool).await?;
+        drop(opening);
         tracing::debug!(path = %path.display(), "database open");
         Ok(Self { pool })
     }
