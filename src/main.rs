@@ -1,10 +1,14 @@
 mod backend;
 mod config;
+mod forge;
+mod hook;
+mod pull_request;
 mod server;
 mod store;
 mod topic;
 
 use std::error::Error;
+use std::path::Path;
 
 use clap::Parser;
 use rmcp::ServiceExt;
@@ -14,6 +18,8 @@ use tracing_subscriber::EnvFilter;
 use crate::backend::herdr::Herdr;
 use crate::backend::{Backend, Detached};
 use crate::config::{BackendKind, Cli, Command, LogFormat, McpArgs};
+use crate::forge::GitHub;
+use crate::hook::ToolUse;
 use crate::server::{Caller, TopicServer};
 use crate::store::Store;
 
@@ -28,13 +34,32 @@ async fn main() -> Result<(), Box<dyn Error>> {
         LogFormat::Json => logs.json().init(),
     }
 
-    let store = Store::open(&cli.database_path()?).await?;
+    let database = cli.database_path()?;
     match cli.command {
-        Command::Mcp(args) => match cli.backend {
-            BackendKind::None => serve_mcp(store, Detached, args).await,
-            BackendKind::Herdr => serve_mcp(store, Herdr::new(), args).await,
-        },
+        Command::Mcp(args) => {
+            let store = Store::open(&database).await?;
+            match cli.backend {
+                BackendKind::None => serve_mcp(store, Detached, args).await,
+                BackendKind::Herdr => serve_mcp(store, Herdr::new(), args).await,
+            }
+        }
+        Command::Hook => record(&database).await,
     }
+}
+
+async fn record(database: &Path) -> Result<(), Box<dyn Error>> {
+    let tool_use: ToolUse = serde_json::from_str(&std::io::read_to_string(std::io::stdin())?)?;
+    let opened = tool_use.opened();
+    // The hook runs after every command: only the few that open a pull request need the database.
+    if opened.is_empty() {
+        return Ok(());
+    }
+    let store = Store::open(database).await?;
+    for url in opened {
+        store.record(&url, &tool_use.session_id).await?;
+        tracing::info!(%url, session = %tool_use.session_id, "pull request recorded");
+    }
+    Ok(())
 }
 
 async fn serve_mcp(
@@ -47,7 +72,7 @@ async fn serve_mcp(
         directory: std::env::current_dir()?.display().to_string(),
     };
     tracing::debug!(session = ?caller.session, directory = %caller.directory, "serving MCP");
-    let service = TopicServer::new(store, backend, caller)
+    let service = TopicServer::new(store, backend, GitHub, caller)
         .serve(rmcp::transport::stdio())
         .await?;
     let mut interrupt = signal(SignalKind::interrupt())?;

@@ -31,6 +31,7 @@ back days later, from any session.
 - macOS or Linux.
 - [mise](https://mise.jdx.dev/installing-mise.html), which installs the Rust toolchain.
 - [Claude Code](https://docs.claude.com/en/docs/claude-code).
+- [GitHub CLI](https://cli.github.com), signed in, to read the state of pull requests.
 - [herdr](https://herdr.dev), with its Claude Code integration, to open and close sessions. Without
   it, fil only keeps track of them.
 
@@ -62,6 +63,22 @@ Then declare it to Claude Code, for every project:
 claude mcp add --scope user fil --env FIL_BACKEND=herdr -- ~/.cargo/bin/fil mcp
 ```
 
+And let it know of the pull requests your sessions open, in the `hooks` of
+`~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "~/.cargo/bin/fil hook" }]
+      }
+    ]
+  }
+}
+```
+
 ### Configuration
 
 Each variable has a flag of the same purpose, listed by `fil --help`.
@@ -81,6 +98,7 @@ Ask the agent, in a new session:
 - "Create a topic for the SBOM rollout, and put this session in it."
 - "Which topics do I have?"
 - "Open a session in `~/src/api` to discuss its SBOM."
+- "Where are the pull requests of this topic?"
 - "Park this topic."
 - "Back to the SBOM rollout: where was I?"
 

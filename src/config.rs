@@ -50,6 +50,8 @@ pub struct Cli {
 pub enum Command {
     /// Serve the topic tools to an agent over stdio
     Mcp(McpArgs),
+    /// Record the pull requests a session opens, from a Claude Code `PostToolUse` hook
+    Hook,
 }
 
 #[derive(Debug, Args)]

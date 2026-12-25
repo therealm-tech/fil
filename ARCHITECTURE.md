@@ -3,7 +3,8 @@
 ## Overview
 
 fil is one binary. `fil mcp` is an MCP server over stdio that an agent starts with each of its
-sessions. The servers share nothing but a SQLite database.
+sessions. The servers share nothing but a SQLite database. `fil hook` is a short-lived process that
+Claude Code runs after each command of an agent.
 
 ```mermaid
 flowchart LR
@@ -16,6 +17,9 @@ flowchart LR
   fil1 -->|opens, closes, reads states| backend[backend]
   fil2 -->|opens, closes, reads states| backend
   backend -->|runs its command| herdr[herdr]
+  agent1 -.->|after each command| hook[fil hook]
+  hook -->|records opened pull requests| db
+  fil1 -->|reads pull requests with gh| github[GitHub]
 ```
 
 ## Components
@@ -29,6 +33,11 @@ flowchart LR
   - `Herdr` ([`src/backend/herdr.rs`](src/backend/herdr.rs)) runs the `herdr` command. A topic is a
     workspace there, and a session a tab in it.
 
+- **Hook** ([`src/hook.rs`](src/hook.rs)): finds, in what Claude Code reports of a command, the pull
+  requests it opened.
+- **Forge** ([`src/forge.rs`](src/forge.rs)): the trait through which fil reads the title, checks,
+  review and conflicts of pull requests. `GitHub` asks for all those of a topic in one `gh` request.
+
 ## The contract with the agent
 
 The vocabulary is **topic** and **session**, and nothing else. A session belongs to at most one
@@ -38,10 +47,11 @@ topic and starts with none.
 | --- | --- |
 | `topic_create` | creates a topic from a name and a goal |
 | `topic_list` | lists the topics, and the one of the calling session |
-| `topic_show` | gives a topic's sessions; the calling session's topic by default |
+| `topic_show` | gives a topic's sessions and pull requests; the calling session's topic by default |
 | `topic_park` | keeps a note on a topic and closes its open sessions |
 | `topic_resume` | gives the note, and reopens the sessions that parking closed |
 | `session_assign` | puts a session, the calling one by default, in an existing topic, and moves it there on screen |
+| `pr_attach` | puts a pull request in a topic, the calling session's by default |
 | `session_start` | opens a session in any directory, and gives it a brief |
 | `session_resume` | reopens one closed session |
 
@@ -65,6 +75,15 @@ worktree, is reported: the agent can create it again and resume the session.
 A session can stop on a question before it starts, typically whether to trust its directory. fil
 never answers: it reports that the user is needed, and a new session gets its brief afterwards.
 
+## Pull requests
+
+A pull request belongs to the session that opened it, and so to the topic of that session. It is
+recorded even while the session has no topic, and follows it into one. `pr_attach` puts it in a
+topic of its own, which then wins.
+
+Only the URL is stored. The rest is read each time a topic is shown, and a pull request that cannot
+be read has an unknown state: the topic is shown all the same.
+
 ## Design decisions
 
 - **The agent never learns what displays the sessions.** A name from the display, such as a tab or
@@ -85,6 +104,8 @@ never answers: it reports that the user is needed, and a new session gets its br
 - **Assigning a session moves its pane.** herdr moves a pane between workspaces without restarting
   what runs in it, so a session joins its topic in the middle of a turn. The focus follows only when
   the user is looking at that session. The assignment stands even when the move fails.
+- **A hook records pull requests, not the agent.** An agent forgets to report them, and a sub-agent
+  has no reason to. Claude Code gives the hook the session of the user in both cases.
 - **herdr agents carry a name made from the session id.** herdr learns the id itself from a hook,
   which has not run while the agent asks to trust its directory. The name identifies the session
   meanwhile.
@@ -99,6 +120,9 @@ never answers: it reports that the user is needed, and a new session gets its br
 
 ## Limitations
 
+- The hook sees `gh pr create` and `glab mr create`, run in the foreground. A pull request opened
+  another way joins a topic with `pr_attach`.
+- GitLab merge requests, and pull requests outside github.com, are listed with an unknown state.
 - Sessions are Claude Code's: `Herdr` starts no other agent.
 - A session open outside the backend, such as in another terminal, reads as closed.
 - A brief waiting for the user is lost if the session that wrote it closes first.

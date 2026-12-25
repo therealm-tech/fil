@@ -5,6 +5,7 @@ use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
 use sqlx::{FromRow, SqlitePool};
 
+use crate::pull_request::PullRequestUrl;
 use crate::topic::TopicName;
 
 static MIGRATIONS: Migrator = sqlx::migrate!();
@@ -37,6 +38,14 @@ pub struct TopicSummary {
     pub sessions: i64,
     /// Whether sessions wait to be reopened with the topic.
     pub parked: bool,
+    pub pull_requests: i64,
+}
+
+#[derive(Debug, PartialEq, Eq, FromRow)]
+pub struct Opened {
+    pub url: String,
+    /// The session that opened it, when fil saw it happen.
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
@@ -157,6 +166,42 @@ impl Store {
                 .await?;
         }
         transaction.commit().await?;
+        Ok(())
+    }
+
+    pub async fn pull_requests(&self, topic: &Topic) -> Result<Vec<Opened>, StoreError> {
+        Ok(sqlx::query_as(
+            "SELECT url, session_id FROM topic_pull_requests WHERE topic_id = ? ORDER BY id",
+        )
+        .bind(topic.id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Remembers which session opened a pull request, which follows the topic of that session.
+    pub async fn record(&self, url: &PullRequestUrl, session: &str) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO pull_requests (url, session_id) VALUES (?, ?) \
+             ON CONFLICT (url) DO UPDATE SET \
+             session_id = coalesce(pull_requests.session_id, excluded.session_id)",
+        )
+        .bind(url.as_str())
+        .bind(session)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Puts a pull request in a topic, whatever the topic of the session that opened it.
+    pub async fn attach(&self, url: &PullRequestUrl, topic: &Topic) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO pull_requests (url, topic_id) VALUES (?, ?) \
+             ON CONFLICT (url) DO UPDATE SET topic_id = excluded.topic_id",
+        )
+        .bind(url.as_str())
+        .bind(topic.id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
