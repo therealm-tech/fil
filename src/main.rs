@@ -11,8 +11,9 @@ use rmcp::ServiceExt;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
-use crate::backend::Detached;
-use crate::config::{Cli, Command, LogFormat, McpArgs};
+use crate::backend::herdr::Herdr;
+use crate::backend::{Backend, Detached};
+use crate::config::{BackendKind, Cli, Command, LogFormat, McpArgs};
 use crate::server::{Caller, TopicServer};
 use crate::store::Store;
 
@@ -29,17 +30,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let store = Store::open(&cli.database_path()?).await?;
     match cli.command {
-        Command::Mcp(args) => serve_mcp(store, args).await,
+        Command::Mcp(args) => match cli.backend {
+            BackendKind::None => serve_mcp(store, Detached, args).await,
+            BackendKind::Herdr => serve_mcp(store, Herdr::new(), args).await,
+        },
     }
 }
 
-async fn serve_mcp(store: Store, args: McpArgs) -> Result<(), Box<dyn Error>> {
+async fn serve_mcp(
+    store: Store,
+    backend: impl Backend + 'static,
+    args: McpArgs,
+) -> Result<(), Box<dyn Error>> {
     let caller = Caller {
         session: args.session_id,
         directory: std::env::current_dir()?.display().to_string(),
     };
     tracing::debug!(session = ?caller.session, directory = %caller.directory, "serving MCP");
-    let service = TopicServer::new(store, Detached, caller)
+    let service = TopicServer::new(store, backend, caller)
         .serve(rmcp::transport::stdio())
         .await?;
     let mut interrupt = signal(SignalKind::interrupt())?;

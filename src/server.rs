@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use rmcp::handler::server::wrapper::Parameters;
@@ -6,7 +8,7 @@ use rmcp::{Json, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::backend::{Backend, BackendError, SessionState};
+use crate::backend::{Backend, BackendError, Launch, Opened, SessionState, Start};
 use crate::store::{Session, Store, StoreError, Topic};
 use crate::topic::{InvalidName, TopicName};
 
@@ -15,8 +17,15 @@ fil groups the user's agent sessions by topic. A topic is any name the user give
 working on: a whole project, or an effort across several repositories. A session belongs to at most \
 one topic, and starts with none.
 
-Read topics freely. Create a topic or assign a session only when the user asks for it. When this \
-session has no topic and the conversation has taken shape, suggest one in a single line, an \
+Read topics freely. Do anything else only when the user asks for it. A session opened with \
+`session_start` is one the user will talk to: never open one to delegate work of your own.
+
+A topic the user puts away goes through `topic_park`, and its note is yours to write from what you know: \
+what was done, what is left, what was being decided. One they get back to goes through \
+`topic_resume`: \
+tell the user what the note says, and which sessions need them.
+
+When this session has no topic and the conversation has taken shape, suggest one in a single line, an \
 existing one if it fits, and let the user decide.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -49,6 +58,93 @@ struct AssignParams {
     session: Option<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ParkParams {
+    /// The topic to park. Leave out for the topic of this session.
+    #[serde(default)]
+    topic: Option<String>,
+    /// Where the work stands, for whoever resumes the topic: done, left to do, undecided.
+    note: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ResumeParams {
+    /// The topic to resume.
+    topic: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct StartParams {
+    /// What the session works on, in a few words.
+    title: String,
+    /// The absolute path of the directory it starts in, usually a repository.
+    directory: String,
+    /// Its first message, written like a brief to a colleague who knows nothing of this session.
+    brief: String,
+    /// The topic it belongs to. Leave out for the topic of this session, if it has one.
+    #[serde(default)]
+    topic: Option<String>,
+    /// The model it runs, such as `opus` or `sonnet`. Leave out for the user's default.
+    #[serde(default)]
+    model: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SessionParams {
+    /// The id of the session, as `topic_show` gives it.
+    session: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct Parked {
+    topic: String,
+    /// The titles of the sessions that were closed.
+    closed: Vec<String>,
+    /// Whether this session belongs to the topic, and closes as soon as this turn ends.
+    closes_this_session: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct Resumed {
+    topic: TopicView,
+    /// What became of each session that was open when the topic was parked.
+    reopened: Vec<Reopened>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct Reopened {
+    id: String,
+    title: String,
+    outcome: ReopenOutcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ReopenOutcome {
+    Opened,
+    /// Open, and stopped on a question only the user can answer.
+    NeedsUser,
+    /// Its directory is gone: once it exists again, `session_resume` opens the session.
+    DirectoryMissing,
+    /// It did not open: `session_resume` tries again.
+    Failed,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct OpenedSession {
+    id: String,
+    title: String,
+    /// Without a topic, fil does not keep track of the session until it is assigned to one.
+    topic: Option<String>,
+    /// `needs_user` when it stopped on a question before starting: tell the user. A new session
+    /// then gets its brief once they answered, provided this session is still open.
+    state: SessionState,
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 struct TopicList {
     /// The topic of this session, if it has one.
@@ -60,14 +156,20 @@ struct TopicList {
 struct TopicEntry {
     name: String,
     goal: String,
+    /// Where the work stood when the topic was last parked.
+    note: Option<String>,
     /// How many sessions the topic has.
     sessions: i64,
+    /// Whether `topic_resume` has sessions to reopen.
+    parked: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 struct TopicView {
     name: String,
     goal: String,
+    /// Where the work stood when the topic was last parked.
+    note: Option<String>,
     sessions: Vec<SessionView>,
 }
 
@@ -92,12 +194,26 @@ enum Refusal {
         name: TopicName,
         topics: Vec<String>,
     },
-    #[error("this session has no topic: name the one to show. {}", known(.0))]
+    #[error("this session has no topic: name one. {}", known(.0))]
     NoCurrentTopic(Vec<String>),
     #[error("no session has the id `{0}`: `topic_show` gives the ids of a topic's sessions")]
     NoSuchSession(String),
     #[error("this session is new to fil: give a `title` saying what it works on")]
     NoTitle,
+    #[error("a session needs a `title` and a `brief`")]
+    NothingToDo,
+    #[error("a topic is parked with a `note` saying where the work stands")]
+    NoNote,
+    #[error("`{0}` is not an existing directory, given by its absolute path")]
+    NoSuchDirectory(String),
+    #[error("nothing was closed: {} still busy. Tell the user, who decides", .0.join(", "))]
+    Busy(Vec<String>),
+    #[error("the session is already open")]
+    AlreadyOpen,
+    #[error(
+        "the session `{0}` is open, but may not have received its brief: ask the user to check"
+    )]
+    BriefNotSent(String),
     #[error("the agent did not say which session this is, so it cannot be assigned")]
     AnonymousCaller,
     #[error(transparent)]
@@ -122,7 +238,7 @@ pub struct Caller {
 
 pub struct TopicServer<B> {
     store: Store,
-    backend: B,
+    backend: Arc<B>,
     caller: Arc<Caller>,
 }
 
@@ -131,7 +247,7 @@ impl<B: Backend + 'static> TopicServer<B> {
     pub fn new(store: Store, backend: B, caller: Caller) -> Self {
         Self {
             store,
-            backend,
+            backend: Arc::new(backend),
             caller: Arc::new(caller),
         }
     }
@@ -187,6 +303,86 @@ impl<B: Backend + 'static> TopicServer<B> {
     ) -> Result<Json<TopicView>, String> {
         self.assign(params).await.map(Json).map_err(refused)
     }
+
+    #[tool(
+        description = "Parks a topic: keeps a note of where the work stands, and closes its open sessions so that `topic_resume` can reopen them. Refused while one of them is busy.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn topic_park(
+        &self,
+        Parameters(params): Parameters<ParkParams>,
+    ) -> Result<Json<Parked>, String> {
+        self.park(&params).await.map(Json).map_err(refused)
+    }
+
+    #[tool(
+        description = "Resumes a topic: gives its note, and reopens the sessions that were open when it was parked, with their conversations.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn topic_resume(
+        &self,
+        Parameters(params): Parameters<ResumeParams>,
+    ) -> Result<Json<Resumed>, String> {
+        self.resume(&params.topic).await.map(Json).map_err(refused)
+    }
+
+    #[tool(
+        description = "Opens a new session for the user to talk to, in any directory, and gives it a brief.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn session_start(
+        &self,
+        Parameters(params): Parameters<StartParams>,
+    ) -> Result<Json<OpenedSession>, String> {
+        self.start(params).await.map(Json).map_err(refused)
+    }
+
+    #[tool(
+        description = "Reopens one closed session of a topic, with its conversation.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn session_resume(
+        &self,
+        Parameters(params): Parameters<SessionParams>,
+    ) -> Result<Json<OpenedSession>, String> {
+        self.resume_session(&params.session)
+            .await
+            .map(Json)
+            .map_err(refused)
+    }
+}
+
+fn opened(session: Session) -> Session {
+    Session {
+        reopen: false,
+        ..session
+    }
+}
+
+async fn check_directory(directory: &str) -> Result<(), Refusal> {
+    let path = Path::new(directory);
+    let exists = tokio::fs::metadata(path).await.is_ok_and(|m| m.is_dir());
+    if path.is_absolute() && exists {
+        Ok(())
+    } else {
+        Err(Refusal::NoSuchDirectory(directory.to_owned()))
+    }
 }
 
 // `map_err` hands the error over by value.
@@ -196,7 +392,7 @@ fn refused(refusal: Refusal) -> String {
     refusal.to_string()
 }
 
-impl<B: Backend> TopicServer<B> {
+impl<B: Backend + 'static> TopicServer<B> {
     async fn create(&self, params: &CreateParams) -> Result<TopicView, Refusal> {
         let name = TopicName::parse(&params.name)?;
         self.store.create_topic(&name, params.goal.trim()).await?;
@@ -214,21 +410,242 @@ impl<B: Backend> TopicServer<B> {
                 .map(|topic| TopicEntry {
                     name: topic.name,
                     goal: topic.goal,
+                    note: topic.note,
                     sessions: topic.sessions,
+                    parked: topic.parked,
                 })
                 .collect(),
         })
     }
 
     async fn show(&self, name: Option<&str>) -> Result<TopicView, Refusal> {
-        let topic = match name {
-            Some(name) => self.find(&TopicName::parse(name)?).await?,
-            None => match self.current().await? {
-                Some(topic) => topic,
-                None => return Err(Refusal::NoCurrentTopic(self.names().await?)),
-            },
-        };
+        let topic = self.named_or_current(name).await?;
         self.view(topic).await
+    }
+
+    async fn park(&self, params: &ParkParams) -> Result<Parked, Refusal> {
+        let topic = self.named_or_current(params.topic.as_deref()).await?;
+        let note = params.note.trim();
+        if note.is_empty() {
+            return Err(Refusal::NoNote);
+        }
+        let sessions = self.store.sessions(&topic).await?;
+        let states = self.known_states(&sessions).await?;
+        let open: Vec<_> = sessions
+            .iter()
+            .filter(|session| states[&session.id] != SessionState::Closed)
+            .collect();
+        let (own, others): (Vec<&Session>, Vec<&Session>) =
+            open.iter().partition(|session| self.is_caller(session));
+        let busy: Vec<_> = others
+            .iter()
+            .filter(|session| states[&session.id] != SessionState::Waiting)
+            .map(|session| format!("`{}`", session.title))
+            .collect();
+        if !busy.is_empty() {
+            return Err(Refusal::Busy(busy));
+        }
+
+        let ids: Vec<_> = open.iter().map(|session| session.id.as_str()).collect();
+        self.store.park(&topic, note, &ids).await?;
+        for session in &others {
+            self.backend.close(session.id.clone()).await?;
+        }
+        for session in &own {
+            self.close_after_this_turn(session.id.clone());
+        }
+        tracing::info!(topic = %topic.name, closed = others.len(), "topic parked");
+        Ok(Parked {
+            topic: topic.name,
+            closed: others.iter().map(|session| session.title.clone()).collect(),
+            closes_this_session: !own.is_empty(),
+        })
+    }
+
+    /// Closing the calling session kills this very process: its agent has to answer first.
+    fn close_after_this_turn(&self, session: String) {
+        let backend = Arc::clone(&self.backend);
+        tokio::spawn(async move {
+            let closed = match backend.settled(session.clone()).await {
+                Ok(()) => backend.close(session).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = closed {
+                tracing::warn!(%error, "the calling session stays open");
+            }
+        });
+    }
+
+    async fn resume(&self, name: &str) -> Result<Resumed, Refusal> {
+        let topic = self.find(&TopicName::parse(name)?).await?;
+        let mut parked = self.store.sessions(&topic).await?;
+        parked.retain(|session| session.reopen);
+        let states = self.known_states(&parked).await?;
+        let mut reopened = Vec::new();
+        for session in parked {
+            let (id, title) = (session.id.clone(), session.title.clone());
+            let outcome = if states[&id] == SessionState::Closed {
+                match self.reopen(session, &topic).await {
+                    Ok(Opened::Ready) => ReopenOutcome::Opened,
+                    Ok(Opened::NeedsUser) => ReopenOutcome::NeedsUser,
+                    Err(Refusal::NoSuchDirectory(_)) => ReopenOutcome::DirectoryMissing,
+                    Err(Refusal::Backend(BackendError::Failed)) => ReopenOutcome::Failed,
+                    Err(refusal) => return Err(refusal),
+                }
+            } else {
+                self.store.save_session(&opened(session)).await?;
+                ReopenOutcome::Opened
+            };
+            reopened.push(Reopened { id, title, outcome });
+        }
+        tracing::info!(topic = %topic.name, sessions = reopened.len(), "topic resumed");
+        Ok(Resumed {
+            topic: self.view(topic).await?,
+            reopened,
+        })
+    }
+
+    async fn resume_session(&self, id: &str) -> Result<OpenedSession, Refusal> {
+        let session = self
+            .store
+            .session(id)
+            .await?
+            .ok_or_else(|| Refusal::NoSuchSession(id.to_owned()))?;
+        let states = self.known_states(std::slice::from_ref(&session)).await?;
+        if states[id] != SessionState::Closed {
+            return Err(Refusal::AlreadyOpen);
+        }
+        // The database only holds sessions that have a topic.
+        let topic = self
+            .store
+            .topic_of(id)
+            .await?
+            .ok_or_else(|| Refusal::NoSuchSession(id.to_owned()))?;
+        let title = session.title.clone();
+        let state = match self.reopen(session, &topic).await? {
+            Opened::Ready => SessionState::Waiting,
+            Opened::NeedsUser => SessionState::NeedsUser,
+        };
+        Ok(OpenedSession {
+            id: id.to_owned(),
+            title,
+            topic: Some(topic.name),
+            state,
+        })
+    }
+
+    async fn reopen(&self, session: Session, topic: &Topic) -> Result<Opened, Refusal> {
+        check_directory(&session.directory).await?;
+        let result = self
+            .backend
+            .open(Launch {
+                session: session.id.clone(),
+                topic: Some(topic.name.clone()),
+                title: session.title.clone(),
+                directory: session.directory.clone(),
+                model: session.model.clone(),
+                start: Start::Resume,
+            })
+            .await?;
+        tracing::info!(session = %session.id, topic = %topic.name, ?result, "session reopened");
+        self.store.save_session(&opened(session)).await?;
+        Ok(result)
+    }
+
+    async fn start(&self, params: StartParams) -> Result<OpenedSession, Refusal> {
+        let title = params.title.trim().to_owned();
+        let brief = params.brief.trim().to_owned();
+        if title.is_empty() || brief.is_empty() {
+            return Err(Refusal::NothingToDo);
+        }
+        check_directory(&params.directory).await?;
+        let topic = match &params.topic {
+            Some(name) => Some(self.find(&TopicName::parse(name)?).await?),
+            None => self.current().await?,
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let result = self
+            .backend
+            .open(Launch {
+                session: id.clone(),
+                topic: topic.as_ref().map(|topic| topic.name.clone()),
+                title: title.clone(),
+                directory: params.directory.clone(),
+                model: params.model.clone(),
+                start: Start::New,
+            })
+            .await?;
+        tracing::info!(session = %id, ?result, "session started");
+        if let Some(topic) = &topic {
+            let session = Session {
+                id: id.clone(),
+                topic_id: topic.id,
+                title: title.clone(),
+                directory: params.directory,
+                model: params.model,
+                reopen: false,
+            };
+            self.store.save_session(&session).await?;
+        }
+        let state = match result {
+            Opened::Ready => {
+                if let Err(error) = self.backend.send(id.clone(), brief).await {
+                    tracing::warn!(%error, session = %id, "brief not sent");
+                    return Err(Refusal::BriefNotSent(title));
+                }
+                SessionState::Working
+            }
+            Opened::NeedsUser => {
+                self.send_once_settled(id.clone(), brief);
+                SessionState::NeedsUser
+            }
+        };
+        Ok(OpenedSession {
+            id,
+            title,
+            topic: topic.map(|topic| topic.name),
+            state,
+        })
+    }
+
+    fn send_once_settled(&self, session: String, brief: String) {
+        let backend = Arc::clone(&self.backend);
+        tokio::spawn(async move {
+            let sent = match backend.settled(session.clone()).await {
+                Ok(()) => backend.send(session, brief).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = sent {
+                tracing::warn!(%error, "brief not sent");
+            }
+        });
+    }
+
+    fn is_caller(&self, session: &Session) -> bool {
+        self.caller.session.as_ref() == Some(&session.id)
+    }
+
+    /// The state of every one of `sessions`, or a refusal when the backend cannot tell.
+    async fn known_states(
+        &self,
+        sessions: &[Session],
+    ) -> Result<HashMap<String, SessionState>, Refusal> {
+        let ids: Vec<_> = sessions.iter().map(|session| session.id.clone()).collect();
+        let states = self.backend.states(ids.clone()).await?;
+        if ids.iter().any(|id| !states.contains_key(id)) {
+            return Err(BackendError::Unsupported.into());
+        }
+        Ok(states)
+    }
+
+    async fn named_or_current(&self, name: Option<&str>) -> Result<Topic, Refusal> {
+        match name {
+            Some(name) => self.find(&TopicName::parse(name)?).await,
+            None => match self.current().await? {
+                Some(topic) => Ok(topic),
+                None => Err(Refusal::NoCurrentTopic(self.names().await?)),
+            },
+        }
     }
 
     async fn assign(&self, params: AssignParams) -> Result<TopicView, Refusal> {
@@ -255,6 +672,8 @@ impl<B: Backend> TopicServer<B> {
                 topic_id: topic.id,
                 title: title.ok_or(Refusal::NoTitle)?,
                 directory: self.caller.directory.clone(),
+                model: None,
+                reopen: false,
             },
             None => return Err(Refusal::NoSuchSession(id.to_owned())),
         };
@@ -293,6 +712,7 @@ impl<B: Backend> TopicServer<B> {
         Ok(TopicView {
             name: topic.name,
             goal: topic.goal,
+            note: topic.note,
             sessions: sessions
                 .into_iter()
                 .map(|session| SessionView {
@@ -300,7 +720,7 @@ impl<B: Backend> TopicServer<B> {
                         .get(&session.id)
                         .copied()
                         .unwrap_or(SessionState::Unknown),
-                    current: self.caller.session.as_ref() == Some(&session.id),
+                    current: self.is_caller(&session),
                     id: session.id,
                     title: session.title,
                     directory: session.directory,
@@ -323,11 +743,10 @@ impl<B: Backend + 'static> ServerHandler for TopicServer<B> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use rmcp::ServiceExt;
     use rmcp::model::CallToolRequestParams;
     use sqlx::SqlitePool;
+    use tokio::sync::mpsc;
 
     use super::*;
     use crate::backend::{Detached, MockBackend};
@@ -518,6 +937,302 @@ mod tests {
 
         let states: Vec<_> = view.sessions.iter().map(|s| s.state).collect();
         assert_eq!(states, [SessionState::Working, SessionState::Unknown]);
+    }
+
+    fn in_states(states: &[(&str, SessionState)]) -> MockBackend {
+        let states: HashMap<_, _> = states
+            .iter()
+            .map(|(id, s)| ((*id).to_owned(), *s))
+            .collect();
+        let mut backend = MockBackend::new();
+        backend.expect_states().returning(move |_| {
+            let states = states.clone();
+            Box::pin(async { Ok(states) })
+        });
+        backend
+    }
+
+    fn opens(
+        backend: &mut MockBackend,
+        outcome: Result<Opened, BackendError>,
+    ) -> mpsc::UnboundedReceiver<Launch> {
+        let (sender, launches) = mpsc::unbounded_channel();
+        backend.expect_open().returning(move |launch| {
+            sender.send(launch).unwrap();
+            Box::pin(async move { outcome })
+        });
+        launches
+    }
+
+    /// Sessions `s1` and `s2` of the topic SBOM, both started in a directory that exists.
+    async fn two_sessions(pool: &SqlitePool) {
+        topic(pool, "SBOM").await;
+        for id in ["s1", "s2"] {
+            assigned(pool, id, "SBOM").await;
+        }
+        sqlx::query("UPDATE sessions SET directory = '/'")
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    fn note(note: &str) -> ParkParams {
+        ParkParams {
+            topic: Some("SBOM".to_owned()),
+            note: note.to_owned(),
+        }
+    }
+
+    async fn parked(pool: &SqlitePool) {
+        two_sessions(pool).await;
+        let states = [("s1", SessionState::Waiting), ("s2", SessionState::Closed)];
+        let mut backend = in_states(&states);
+        backend
+            .expect_close()
+            .returning(|_| Box::pin(async { Ok(()) }));
+        with_backend(pool, "s9", backend)
+            .park(&note("half done"))
+            .await
+            .unwrap();
+    }
+
+    fn brief(topic: Option<&str>) -> StartParams {
+        StartParams {
+            title: "deployment".to_owned(),
+            directory: "/".to_owned(),
+            brief: "deploy it".to_owned(),
+            topic: topic.map(ToOwned::to_owned),
+            model: Some("opus".to_owned()),
+        }
+    }
+
+    #[sqlx::test]
+    async fn parking_closes_the_open_sessions_and_keeps_the_note(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let states = [("s1", SessionState::Waiting), ("s2", SessionState::Closed)];
+        let mut backend = in_states(&states);
+        backend
+            .expect_close()
+            .withf(|id| id == "s1")
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let server = with_backend(&pool, "s9", backend);
+
+        let parked = server.park(&note("half done")).await.unwrap();
+
+        assert_eq!(parked.closed, ["work of s1"]);
+        assert!(!parked.closes_this_session);
+        let entry = &server.list().await.unwrap().topics[0];
+        assert_eq!(
+            (entry.note.as_deref(), entry.parked),
+            (Some("half done"), true)
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_busy_session_keeps_its_whole_topic_open(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        for busy in [
+            SessionState::Working,
+            SessionState::NeedsUser,
+            SessionState::Unknown,
+        ] {
+            let mut backend = in_states(&[("s1", SessionState::Waiting), ("s2", busy)]);
+            backend.expect_close().never();
+
+            let result = with_backend(&pool, "s9", backend).park(&note("n")).await;
+
+            assert!(
+                matches!(&result, Err(Refusal::Busy(titles)) if *titles == ["`work of s2`"]),
+                "{busy:?}: {result:?}"
+            );
+        }
+    }
+
+    #[sqlx::test]
+    async fn the_calling_session_closes_once_its_turn_is_over(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let (turn_over, wait) = tokio::sync::oneshot::channel::<()>();
+        let wait = std::sync::Mutex::new(Some(wait));
+        let (sender, mut closed) = mpsc::unbounded_channel();
+        let mut backend = in_states(&[("s1", SessionState::Working), ("s2", SessionState::Closed)]);
+        backend.expect_settled().returning(move |_| {
+            let wait = wait.lock().unwrap().take().unwrap();
+            Box::pin(async {
+                wait.await.unwrap();
+                Ok(())
+            })
+        });
+        backend.expect_close().returning(move |id| {
+            sender.send(id).unwrap();
+            Box::pin(async { Ok(()) })
+        });
+
+        let parked = with_backend(&pool, "s1", backend)
+            .park(&note("n"))
+            .await
+            .unwrap();
+
+        assert!(parked.closes_this_session);
+        assert!(closed.try_recv().is_err());
+        turn_over.send(()).unwrap();
+        assert_eq!(closed.recv().await.as_deref(), Some("s1"));
+    }
+
+    #[sqlx::test]
+    async fn parking_without_a_backend_is_refused(pool: SqlitePool) {
+        two_sessions(&pool).await;
+
+        let result = server(&pool, "s1").park(&note("n")).await;
+
+        assert!(matches!(
+            result,
+            Err(Refusal::Backend(BackendError::Unsupported))
+        ));
+    }
+
+    #[sqlx::test]
+    async fn resuming_reopens_only_what_parking_closed(pool: SqlitePool) {
+        parked(&pool).await;
+        let mut backend = in_states(&[("s1", SessionState::Closed), ("s2", SessionState::Closed)]);
+        let mut launches = opens(&mut backend, Ok(Opened::Ready));
+        let server = with_backend(&pool, "s9", backend);
+
+        let resumed = server.resume("SBOM").await.unwrap();
+
+        assert_eq!(resumed.topic.note.as_deref(), Some("half done"));
+        assert_eq!(resumed.reopened.len(), 1);
+        assert_eq!(resumed.reopened[0].outcome, ReopenOutcome::Opened);
+        let launch = launches.recv().await.unwrap();
+        assert_eq!(
+            (launch.session.as_str(), launch.start),
+            ("s1", Start::Resume)
+        );
+        assert!(!server.list().await.unwrap().topics[0].parked);
+    }
+
+    #[sqlx::test]
+    async fn a_session_that_fails_to_reopen_can_be_resumed_again(pool: SqlitePool) {
+        parked(&pool).await;
+        let mut backend = in_states(&[("s1", SessionState::Closed), ("s2", SessionState::Closed)]);
+        let _launches = opens(&mut backend, Err(BackendError::Failed));
+        let server = with_backend(&pool, "s9", backend);
+
+        let resumed = server.resume("SBOM").await.unwrap();
+
+        assert_eq!(resumed.reopened[0].outcome, ReopenOutcome::Failed);
+        assert!(server.list().await.unwrap().topics[0].parked);
+    }
+
+    #[sqlx::test]
+    async fn a_session_whose_directory_is_gone_is_reported(pool: SqlitePool) {
+        parked(&pool).await;
+        sqlx::query("UPDATE sessions SET directory = '/nowhere/at/all'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let backend = in_states(&[("s1", SessionState::Closed), ("s2", SessionState::Closed)]);
+
+        let resumed = with_backend(&pool, "s9", backend)
+            .resume("SBOM")
+            .await
+            .unwrap();
+
+        assert_eq!(resumed.reopened[0].outcome, ReopenOutcome::DirectoryMissing);
+    }
+
+    #[sqlx::test]
+    async fn an_open_session_is_not_opened_twice(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let backend = in_states(&[("s1", SessionState::Waiting)]);
+
+        let result = with_backend(&pool, "s9", backend)
+            .resume_session("s1")
+            .await;
+
+        assert!(matches!(result, Err(Refusal::AlreadyOpen)));
+    }
+
+    #[sqlx::test]
+    async fn a_started_session_joins_the_topic_of_the_caller_and_gets_its_brief(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let mut backend = MockBackend::new();
+        let mut launches = opens(&mut backend, Ok(Opened::Ready));
+        backend
+            .expect_send()
+            .withf(|_, message| message == "deploy it")
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        let started = with_backend(&pool, "s1", backend)
+            .start(brief(None))
+            .await
+            .unwrap();
+
+        assert_eq!(started.topic.as_deref(), Some("SBOM"));
+        assert_eq!(started.state, SessionState::Working);
+        let launch = launches.recv().await.unwrap();
+        assert_eq!(
+            (launch.start, launch.model.as_deref()),
+            (Start::New, Some("opus"))
+        );
+        let saved = Store::from(pool)
+            .session(&started.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.model.as_deref(), Some("opus"));
+    }
+
+    #[sqlx::test]
+    async fn a_session_started_without_a_topic_has_none(pool: SqlitePool) {
+        let mut backend = MockBackend::new();
+        let _launches = opens(&mut backend, Ok(Opened::Ready));
+        backend
+            .expect_send()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        let started = with_backend(&pool, "s1", backend)
+            .start(brief(None))
+            .await
+            .unwrap();
+
+        assert_eq!(started.topic, None);
+    }
+
+    #[sqlx::test]
+    async fn the_brief_waits_for_the_user_to_unblock_the_session(pool: SqlitePool) {
+        let (sender, mut sent) = mpsc::unbounded_channel();
+        let mut backend = MockBackend::new();
+        let _launches = opens(&mut backend, Ok(Opened::NeedsUser));
+        backend
+            .expect_settled()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+        backend.expect_send().returning(move |_, message| {
+            sender.send(message).unwrap();
+            Box::pin(async { Ok(()) })
+        });
+
+        let started = with_backend(&pool, "s1", backend)
+            .start(brief(None))
+            .await
+            .unwrap();
+
+        assert_eq!(started.state, SessionState::NeedsUser);
+        assert_eq!(sent.recv().await.as_deref(), Some("deploy it"));
+    }
+
+    #[sqlx::test]
+    async fn refuses_to_start_in_a_directory_that_is_not_an_absolute_path(pool: SqlitePool) {
+        let params = StartParams {
+            directory: ".".to_owned(),
+            ..brief(None)
+        };
+
+        let result = server(&pool, "s1").start(params).await;
+
+        assert!(matches!(result, Err(Refusal::NoSuchDirectory(_))));
     }
 
     #[sqlx::test]

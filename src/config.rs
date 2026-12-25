@@ -8,6 +8,14 @@ pub enum LogFormat {
     Json,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BackendKind {
+    /// Nothing: fil only keeps track of sessions
+    None,
+    /// The herdr server fil runs in, or its default one
+    Herdr,
+}
+
 /// Groups coding-agent sessions by topic
 #[derive(Debug, Parser)]
 #[command(version)]
@@ -25,6 +33,10 @@ pub struct Cli {
     /// Format of the logs, written to stderr
     #[arg(long, env = "FIL_LOG_FORMAT", value_enum, default_value_t = LogFormat::Text, global = true)]
     pub log_format: LogFormat,
+
+    /// What displays the sessions, to open and close them
+    #[arg(long, env = "FIL_BACKEND", value_enum, default_value_t = BackendKind::None, global = true)]
+    pub backend: BackendKind,
 
     /// Base directory of user data
     #[arg(long, env = "XDG_DATA_HOME", hide = true, global = true)]

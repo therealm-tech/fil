@@ -1,32 +1,67 @@
 //! The seam between topics and whatever displays the sessions. Nothing a backend names (a tab, a
-//! pane, an id of its own) crosses it: agents only ever read what this module defines.
+//! pane, an id or an error message of its own) crosses it: agents only ever read what this module
+//! defines.
 
 use std::collections::HashMap;
-use std::future::Future;
+use std::future::{Future, ready};
 
 use schemars::JsonSchema;
 use serde::Serialize;
 
-#[expect(
-    dead_code,
-    reason = "`Detached` knows no state, and no other backend is built in"
-)]
+pub mod herdr;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
     /// Open, and the agent is on a turn.
     Working,
-    /// Open, and waiting for the user.
+    /// Open, its turn over: the next message is the user's.
     Waiting,
+    /// Open, and stopped on a question or an approval only the user can answer.
+    NeedsUser,
     /// Not open anywhere.
     Closed,
     /// Nothing tells whether the session is open.
     Unknown,
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("could not read which sessions are open: {0}")]
-pub struct BackendError(pub String);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    New,
+    Resume,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub session: String,
+    /// The sessions of one topic are displayed together.
+    pub topic: Option<String>,
+    pub title: String,
+    pub directory: String,
+    pub model: Option<String>,
+    pub start: Start,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opened {
+    Ready,
+    /// The agent asks the user something before it starts, such as whether to trust the directory.
+    NeedsUser,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BackendError {
+    #[error(
+        "fil is not set up to open or close sessions: the user picks what displays them with FIL_BACKEND"
+    )]
+    Unsupported,
+    #[error("what displays the sessions does not answer: ask the user whether it is running")]
+    Unavailable,
+    #[error("what displays the sessions refused the operation: fil's logs say why")]
+    Failed,
+}
+
+type Outcome<T> = Result<T, BackendError>;
 
 #[cfg_attr(test, mockall::automock)]
 pub trait Backend: Send + Sync {
@@ -34,7 +69,19 @@ pub trait Backend: Send + Sync {
     fn states(
         &self,
         sessions: Vec<String>,
-    ) -> impl Future<Output = Result<HashMap<String, SessionState>, BackendError>> + Send;
+    ) -> impl Future<Output = Outcome<HashMap<String, SessionState>>> + Send;
+
+    /// Opens a session without taking the user's focus.
+    fn open(&self, launch: Launch) -> impl Future<Output = Outcome<Opened>> + Send;
+
+    /// Returns once the agent's turn is over, however long that takes.
+    fn settled(&self, session: String) -> impl Future<Output = Outcome<()>> + Send;
+
+    /// Gives a message to a session whose turn is over, and returns once the agent works on it.
+    fn send(&self, session: String, message: String) -> impl Future<Output = Outcome<()>> + Send;
+
+    /// Closes a session, and nothing displayed beside it.
+    fn close(&self, session: String) -> impl Future<Output = Outcome<()>> + Send;
 }
 
 /// The backend of an installation that displays sessions nowhere.
@@ -44,7 +91,23 @@ impl Backend for Detached {
     fn states(
         &self,
         _sessions: Vec<String>,
-    ) -> impl Future<Output = Result<HashMap<String, SessionState>, BackendError>> + Send {
-        std::future::ready(Ok(HashMap::new()))
+    ) -> impl Future<Output = Outcome<HashMap<String, SessionState>>> + Send {
+        ready(Ok(HashMap::new()))
+    }
+
+    fn open(&self, _launch: Launch) -> impl Future<Output = Outcome<Opened>> + Send {
+        ready(Err(BackendError::Unsupported))
+    }
+
+    fn settled(&self, _session: String) -> impl Future<Output = Outcome<()>> + Send {
+        ready(Err(BackendError::Unsupported))
+    }
+
+    fn send(&self, _session: String, _message: String) -> impl Future<Output = Outcome<()>> + Send {
+        ready(Err(BackendError::Unsupported))
+    }
+
+    fn close(&self, _session: String) -> impl Future<Output = Outcome<()>> + Send {
+        ready(Err(BackendError::Unsupported))
     }
 }

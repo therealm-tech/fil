@@ -26,13 +26,17 @@ pub struct Topic {
     pub id: i64,
     pub name: String,
     pub goal: String,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, FromRow)]
 pub struct TopicSummary {
     pub name: String,
     pub goal: String,
+    pub note: Option<String>,
     pub sessions: i64,
+    /// Whether sessions wait to be reopened with the topic.
+    pub parked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
@@ -41,6 +45,9 @@ pub struct Session {
     pub topic_id: i64,
     pub title: String,
     pub directory: String,
+    pub model: Option<String>,
+    /// Whether it was open when its topic was parked, and has not been reopened since.
+    pub reopen: bool,
 }
 
 #[derive(Clone)]
@@ -99,7 +106,7 @@ impl Store {
 
     pub async fn topic(&self, name: &TopicName) -> Result<Option<Topic>, StoreError> {
         Ok(
-            sqlx::query_as("SELECT id, name, goal FROM topics WHERE name = ?")
+            sqlx::query_as("SELECT id, name, goal, note FROM topics WHERE name = ?")
                 .bind(name.as_str())
                 .fetch_optional(&self.pool)
                 .await?,
@@ -108,7 +115,7 @@ impl Store {
 
     pub async fn topic_of(&self, session: &str) -> Result<Option<Topic>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT topics.id, topics.name, topics.goal FROM topics \
+            "SELECT topics.id, topics.name, topics.goal, topics.note FROM topics \
              INNER JOIN sessions ON topics.id = sessions.topic_id WHERE sessions.id = ?",
         )
         .bind(session)
@@ -118,7 +125,8 @@ impl Store {
 
     pub async fn sessions(&self, topic: &Topic) -> Result<Vec<Session>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT id, topic_id, title, directory FROM sessions WHERE topic_id = ? ORDER BY title",
+            "SELECT id, topic_id, title, directory, model, reopen FROM sessions \
+             WHERE topic_id = ? ORDER BY title",
         )
         .bind(topic.id)
         .fetch_all(&self.pool)
@@ -126,12 +134,30 @@ impl Store {
     }
 
     pub async fn session(&self, id: &str) -> Result<Option<Session>, StoreError> {
-        Ok(
-            sqlx::query_as("SELECT id, topic_id, title, directory FROM sessions WHERE id = ?")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?,
+        Ok(sqlx::query_as(
+            "SELECT id, topic_id, title, directory, model, reopen FROM sessions WHERE id = ?",
         )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Keeps `note` on the topic, and marks `open` as the sessions to reopen with it.
+    pub async fn park(&self, topic: &Topic, note: &str, open: &[&str]) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("UPDATE topics SET note = ? WHERE id = ?")
+            .bind(note)
+            .bind(topic.id)
+            .execute(&mut *transaction)
+            .await?;
+        for session in open {
+            sqlx::query("UPDATE sessions SET reopen = 1 WHERE id = ?")
+                .bind(session)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
     }
 
     pub async fn save_session(&self, session: &Session) -> Result<(), StoreError> {
@@ -140,6 +166,8 @@ impl Store {
             .bind(session.topic_id)
             .bind(&session.title)
             .bind(&session.directory)
+            .bind(&session.model)
+            .bind(session.reopen)
             .execute(&self.pool)
             .await?;
         Ok(())

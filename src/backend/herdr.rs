@@ -1,0 +1,556 @@
+//! Displays sessions in [herdr](https://herdr.dev): a topic is a workspace, a session a tab in it.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::process::Stdio;
+
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::process::Command;
+
+use super::{Backend, BackendError, Launch, Opened, Outcome, SessionState, Start};
+
+const START_TIMEOUT_MS: &str = "60000";
+const PROMPT_TIMEOUT_MS: &str = "15000";
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Refusal {
+    code: String,
+    message: String,
+}
+
+impl Refusal {
+    fn new(code: &str, message: &impl ToString) -> Self {
+        Self {
+            code: code.to_owned(),
+            message: message.to_string(),
+        }
+    }
+}
+
+#[cfg_attr(test, mockall::automock)]
+pub trait Cli: Send + Sync {
+    /// Runs `herdr` with `args`, and gives the `result` it prints.
+    fn run(&self, args: Vec<String>) -> impl Future<Output = Result<Value, Refusal>> + Send;
+}
+
+pub struct Process;
+
+#[derive(Deserialize)]
+struct Answer {
+    #[serde(default)]
+    result: Value,
+    error: Option<Refusal>,
+}
+
+impl Cli for Process {
+    async fn run(&self, args: Vec<String>) -> Result<Value, Refusal> {
+        let output = Command::new("herdr")
+            .args(args)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .map_err(|error| Refusal::new("not_run", &error))?;
+        parse(output.status.success(), &output.stdout, &output.stderr)
+    }
+}
+
+fn parse(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<Value, Refusal> {
+    let printed = if success { stdout } else { stderr };
+    match serde_json::from_slice::<Answer>(printed) {
+        Ok(Answer {
+            error: Some(error), ..
+        }) => Err(error),
+        Ok(answer) if success => Ok(answer.result),
+        _ => Err(Refusal::new(
+            "unreadable",
+            &String::from_utf8_lossy(printed),
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+struct Agents {
+    agents: Vec<Agent>,
+}
+
+#[derive(Deserialize)]
+struct Agent {
+    pane_id: String,
+    #[serde(rename = "agent_status")]
+    status: String,
+    name: Option<String>,
+    #[serde(rename = "agent_session")]
+    session: Option<AgentSession>,
+}
+
+#[derive(Deserialize)]
+struct AgentSession {
+    value: String,
+}
+
+impl Agent {
+    /// herdr learns a session's id from a hook, so not while the agent asks to trust its directory,
+    /// nor always after. The name is what identifies the sessions fil opened meanwhile.
+    fn runs(&self, session: &str) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|known| known.value == session)
+            || self.name.as_deref() == Some(&agent_name(session))
+    }
+
+    fn state(&self) -> SessionState {
+        match self.status.as_str() {
+            "working" => SessionState::Working,
+            "idle" | "done" => SessionState::Waiting,
+            "blocked" => SessionState::NeedsUser,
+            _ => SessionState::Unknown,
+        }
+    }
+}
+
+/// herdr names hold 32 characters, which leaves 28 of a UUID's 32 digits.
+fn agent_name(session: &str) -> String {
+    let digits = session.chars().filter(char::is_ascii_alphanumeric);
+    let mut name = "fil-".to_owned();
+    name.extend(digits.take(28).map(|c| c.to_ascii_lowercase()));
+    name
+}
+
+/// herdr reads an argument starting with a dash as an option.
+fn label(text: &str) -> &str {
+    text.trim_start_matches(['-', ' '])
+}
+
+pub struct Herdr<C> {
+    cli: C,
+}
+
+impl Herdr<Process> {
+    pub fn new() -> Self {
+        Self { cli: Process }
+    }
+}
+
+impl<C: Cli> Herdr<C> {
+    async fn run(&self, args: &[&str]) -> Result<Value, Refusal> {
+        let command = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
+        let result = self
+            .cli
+            .run(args.iter().map(ToString::to_string).collect())
+            .await;
+        match &result {
+            Ok(_) => tracing::debug!(%command, "herdr answered"),
+            Err(refusal) => {
+                tracing::debug!(%command, code = %refusal.code, message = %refusal.message, "herdr refused");
+            }
+        }
+        result
+    }
+
+    async fn agents(&self) -> Outcome<Vec<Agent>> {
+        let result = self.run(&["agent", "list"]).await.map_err(translate)?;
+        Ok(read::<Agents>(result)?.agents)
+    }
+
+    async fn pane_of(&self, session: &str) -> Outcome<String> {
+        self.agents()
+            .await?
+            .into_iter()
+            .find(|agent| agent.runs(session))
+            .map(|agent| agent.pane_id)
+            .ok_or_else(|| {
+                tracing::warn!(session, "no herdr agent runs the session");
+                BackendError::Failed
+            })
+    }
+
+    /// The pane of a new tab in the workspace of the topic, or of a session without one.
+    async fn new_pane(&self, launch: &Launch) -> Outcome<String> {
+        let title = label(&launch.title);
+        let group = label(launch.topic.as_deref().unwrap_or(&launch.title));
+        let listed = self.run(&["workspace", "list"]).await.map_err(translate)?;
+        let workspace = listed["workspaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|workspace| launch.topic.is_some() && workspace["label"] == group)
+            .and_then(|workspace| workspace["workspace_id"].as_str());
+        let directory = launch.directory.as_str();
+        let created = match workspace {
+            Some(id) => {
+                self.run(&[
+                    "tab",
+                    "create",
+                    "--workspace",
+                    id,
+                    "--cwd",
+                    directory,
+                    "--label",
+                    title,
+                    "--no-focus",
+                ])
+                .await
+            }
+            None => {
+                self.run(&[
+                    "workspace",
+                    "create",
+                    "--cwd",
+                    directory,
+                    "--label",
+                    group,
+                    "--no-focus",
+                ])
+                .await
+            }
+        }
+        .map_err(translate)?;
+        if workspace.is_none() {
+            let tab = text(&created["tab"]["tab_id"])?;
+            self.run(&["tab", "rename", &tab, title])
+                .await
+                .map_err(translate)?;
+        }
+        text(&created["root_pane"]["pane_id"])
+    }
+}
+
+fn read<T: serde::de::DeserializeOwned>(value: Value) -> Outcome<T> {
+    serde_json::from_value(value).map_err(|error| {
+        tracing::warn!(%error, "herdr gave an unexpected answer");
+        BackendError::Failed
+    })
+}
+
+fn text(value: &Value) -> Outcome<String> {
+    read(value.clone())
+}
+
+// `map_err` hands the refusal over by value.
+#[allow(clippy::needless_pass_by_value)]
+fn translate(refusal: Refusal) -> BackendError {
+    tracing::warn!(code = %refusal.code, message = %refusal.message, "herdr failed");
+    match refusal.code.as_str() {
+        "not_run" | "server_not_running" => BackendError::Unavailable,
+        _ => BackendError::Failed,
+    }
+}
+
+impl<C: Cli> Backend for Herdr<C> {
+    async fn states(&self, sessions: Vec<String>) -> Outcome<HashMap<String, SessionState>> {
+        if sessions.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let agents = self.agents().await?;
+        Ok(sessions
+            .into_iter()
+            .map(|session| {
+                let state = agents
+                    .iter()
+                    .find(|agent| agent.runs(&session))
+                    .map_or(SessionState::Closed, Agent::state);
+                (session, state)
+            })
+            .collect())
+    }
+
+    async fn open(&self, launch: Launch) -> Outcome<Opened> {
+        let pane = self.new_pane(&launch).await?;
+        let name = agent_name(&launch.session);
+        let session = match launch.start {
+            Start::New => "--session-id",
+            Start::Resume => "--resume",
+        };
+        let mut args = vec![
+            "agent",
+            "start",
+            &name,
+            "--kind",
+            "claude",
+            "--pane",
+            &pane,
+            "--timeout",
+            START_TIMEOUT_MS,
+            "--",
+            session,
+            &launch.session,
+        ];
+        if let Some(model) = &launch.model {
+            args.extend(["--model", model]);
+        }
+        match self.run(&args).await {
+            Ok(_) => Ok(Opened::Ready),
+            Err(refusal) if refusal.code == "agent_not_ready" => Ok(Opened::NeedsUser),
+            Err(refusal) => {
+                let error = translate(refusal);
+                // Otherwise every failed attempt leaves an empty tab behind.
+                let _ = self.run(&["pane", "close", &pane]).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn settled(&self, session: String) -> Outcome<()> {
+        let pane = self.pane_of(&session).await?;
+        self.run(&["agent", "wait", &pane, "--until", "idle", "--until", "done"])
+            .await
+            .map_err(translate)?;
+        Ok(())
+    }
+
+    async fn send(&self, session: String, message: String) -> Outcome<()> {
+        let pane = self.pane_of(&session).await?;
+        // A leading space keeps a message starting with a dash from being read as an option.
+        let message = if message.starts_with('-') {
+            format!(" {message}")
+        } else {
+            message
+        };
+        self.run(&[
+            "agent",
+            "prompt",
+            &pane,
+            &message,
+            "--wait",
+            "--until",
+            "working",
+            "--timeout",
+            PROMPT_TIMEOUT_MS,
+        ])
+        .await
+        .map_err(translate)?;
+        Ok(())
+    }
+
+    async fn close(&self, session: String) -> Outcome<()> {
+        let pane = self.pane_of(&session).await?;
+        self.run(&["pane", "close", &pane])
+            .await
+            .map_err(translate)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::json;
+
+    use super::*;
+
+    const ID: &str = "dce8015c-c9ca-446a-a023-68e50b4eadbb";
+    const NAME: &str = "fil-dce8015cc9ca446aa02368e50b4e";
+
+    type Calls = Arc<Mutex<Vec<String>>>;
+
+    /// A herdr answering each command, named by its first two words, and the calls it got.
+    fn herdr(answers: Vec<(&'static str, Result<Value, Refusal>)>) -> (Herdr<MockCli>, Calls) {
+        let calls = Calls::default();
+        let seen = Arc::clone(&calls);
+        let mut cli = MockCli::new();
+        cli.expect_run().returning(move |args| {
+            seen.lock().unwrap().push(args.join(" "));
+            let answer = answers
+                .iter()
+                .find(|(command, _)| *command == args[..2].join(" "))
+                .map_or(Ok(Value::Null), |(_, answer)| answer.clone());
+            Box::pin(async { answer })
+        });
+        (Herdr { cli }, calls)
+    }
+
+    fn launch() -> Launch {
+        Launch {
+            session: ID.to_owned(),
+            topic: Some("SBOM".to_owned()),
+            title: "shared CI".to_owned(),
+            directory: "/work".to_owned(),
+            model: None,
+            start: Start::Resume,
+        }
+    }
+
+    fn workspaces(labels: &[&str]) -> Value {
+        let list: Vec<_> = labels
+            .iter()
+            .map(|l| json!({"label": l, "workspace_id": format!("w-{l}")}))
+            .collect();
+        json!({ "workspaces": list })
+    }
+
+    fn created() -> Value {
+        json!({"tab": {"tab_id": "t9"}, "root_pane": {"pane_id": "p9"}})
+    }
+
+    fn agent(status: &str, name: Option<&str>, session: Option<&str>) -> Value {
+        json!({"agents": [{
+            "pane_id": "p1",
+            "agent_status": status,
+            "name": name,
+            "agent_session": session.map(|value| json!({"value": value})),
+        }]})
+    }
+
+    #[tokio::test]
+    async fn opens_a_session_in_the_workspace_of_its_topic() {
+        let (herdr, calls) = herdr(vec![
+            ("workspace list", Ok(workspaces(&["Docs", "SBOM"]))),
+            ("tab create", Ok(created())),
+        ]);
+
+        let opened = herdr.open(launch()).await;
+
+        assert_eq!(opened, Ok(Opened::Ready));
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [
+                "workspace list".to_owned(),
+                "tab create --workspace w-SBOM --cwd /work --label shared CI --no-focus".to_owned(),
+                format!(
+                    "agent start {NAME} --kind claude --pane p9 --timeout 60000 -- --resume {ID}"
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn creates_the_workspace_of_a_topic_that_has_none() {
+        let (herdr, calls) = herdr(vec![
+            ("workspace list", Ok(workspaces(&["Docs"]))),
+            ("workspace create", Ok(created())),
+        ]);
+
+        herdr.open(launch()).await.unwrap();
+
+        assert_eq!(
+            calls.lock().unwrap()[1..3],
+            [
+                "workspace create --cwd /work --label SBOM --no-focus",
+                "tab rename t9 shared CI",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn starts_a_new_session_with_its_model() {
+        let (herdr, calls) = herdr(vec![
+            ("workspace list", Ok(workspaces(&["SBOM"]))),
+            ("tab create", Ok(created())),
+        ]);
+        let new = Launch {
+            model: Some("opus".to_owned()),
+            start: Start::New,
+            ..launch()
+        };
+
+        herdr.open(new).await.unwrap();
+
+        let start = calls.lock().unwrap()[2].clone();
+        assert!(
+            start.ends_with(&format!("-- --session-id {ID} --model opus")),
+            "{start}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_blocked_at_startup_needs_the_user() {
+        let (herdr, _) = herdr(vec![
+            ("workspace list", Ok(workspaces(&["SBOM"]))),
+            ("tab create", Ok(created())),
+            (
+                "agent start",
+                Err(Refusal::new("agent_not_ready", &"blocked")),
+            ),
+        ]);
+
+        let opened = herdr.open(launch()).await;
+
+        assert_eq!(opened, Ok(Opened::NeedsUser));
+    }
+
+    #[tokio::test]
+    async fn a_session_that_does_not_start_leaves_no_tab_behind() {
+        let (herdr, calls) = herdr(vec![
+            ("workspace list", Ok(workspaces(&["SBOM"]))),
+            ("tab create", Ok(created())),
+            ("agent start", Err(Refusal::new("timeout", &"timed out"))),
+        ]);
+
+        let opened = herdr.open(launch()).await;
+
+        assert_eq!(opened, Err(BackendError::Failed));
+        assert_eq!(calls.lock().unwrap().last().unwrap(), "pane close p9");
+    }
+
+    #[tokio::test]
+    async fn reads_the_state_of_a_session_by_its_id_or_by_the_name_fil_gave_it() {
+        let cases = [
+            ("working", None, Some(ID), SessionState::Working),
+            ("idle", Some(NAME), None, SessionState::Waiting),
+            ("done", Some("mine"), Some(ID), SessionState::Waiting),
+            ("blocked", Some(NAME), None, SessionState::NeedsUser),
+            ("unknown", None, Some(ID), SessionState::Unknown),
+            ("idle", Some("mine"), Some("other"), SessionState::Closed),
+        ];
+        for (status, name, session, expected) in cases {
+            let (herdr, _) = herdr(vec![("agent list", Ok(agent(status, name, session)))]);
+
+            let states = herdr.states(vec![ID.to_owned()]).await.unwrap();
+
+            assert_eq!(states[ID], expected, "{status} {name:?} {session:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn closes_only_the_pane_of_the_session() {
+        let (herdr, calls) = herdr(vec![("agent list", Ok(agent("idle", None, Some(ID))))]);
+
+        herdr.close(ID.to_owned()).await.unwrap();
+
+        assert_eq!(calls.lock().unwrap()[1..], ["pane close p1"]);
+    }
+
+    #[tokio::test]
+    async fn a_message_starting_with_a_dash_is_not_an_option() {
+        let (herdr, calls) = herdr(vec![("agent list", Ok(agent("idle", None, Some(ID))))]);
+
+        herdr
+            .send(ID.to_owned(), "- first".to_owned())
+            .await
+            .unwrap();
+
+        assert!(calls.lock().unwrap()[1].starts_with("agent prompt p1  - first --wait"));
+    }
+
+    #[tokio::test]
+    async fn a_stopped_server_is_unavailable() {
+        let refusal = Refusal::new("server_not_running", &"no herdr server is running");
+        let (herdr, _) = herdr(vec![("agent list", Err(refusal))]);
+
+        let result = herdr.states(vec![ID.to_owned()]).await;
+
+        assert_eq!(result, Err(BackendError::Unavailable));
+    }
+
+    #[test]
+    fn reads_the_refusal_herdr_prints_on_stderr() {
+        let stderr = br#"{"error":{"code":"agent_not_found","message":"no"},"id":"cli"}"#;
+
+        let result = parse(false, b"", stderr);
+
+        assert_eq!(result, Err(Refusal::new("agent_not_found", &"no")));
+    }
+
+    #[test]
+    fn an_answer_that_is_not_json_is_a_refusal() {
+        let result = parse(false, b"", b"unknown option: x");
+
+        assert_eq!(
+            result,
+            Err(Refusal::new("unreadable", &"unknown option: x"))
+        );
+    }
+}
