@@ -59,7 +59,7 @@ mise exec -- task install
 Then declare it to Claude Code, for every project:
 
 ```sh
-claude mcp add --scope user --env FIL_BACKEND=herdr fil -- ~/.cargo/bin/fil mcp
+claude mcp add --scope user fil --env FIL_BACKEND=herdr -- ~/.cargo/bin/fil mcp
 ```
 
 ### Configuration
