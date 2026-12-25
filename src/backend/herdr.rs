@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::process::Command;
 
-use super::{Backend, BackendError, Launch, Opened, Outcome, SessionState, Start};
+use super::{Backend, BackendError, Launch, Opened, Outcome, Placed, SessionState, Start};
 
 const START_TIMEOUT_MS: &str = "60000";
 const PROMPT_TIMEOUT_MS: &str = "15000";
@@ -78,6 +78,9 @@ struct Agents {
 #[derive(Deserialize)]
 struct Agent {
     pane_id: String,
+    tab_id: String,
+    workspace_id: String,
+    focused: bool,
     #[serde(rename = "agent_status")]
     status: String,
     name: Option<String>,
@@ -166,19 +169,27 @@ impl<C: Cli> Herdr<C> {
             })
     }
 
+    async fn workspace_of(&self, topic: &str) -> Outcome<Option<String>> {
+        let listed = self.run(&["workspace", "list"]).await.map_err(translate)?;
+        Ok(listed["workspaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|workspace| workspace["label"] == label(topic))
+            .and_then(|workspace| workspace["workspace_id"].as_str())
+            .map(ToOwned::to_owned))
+    }
+
     /// The pane of a new tab in the workspace of the topic, or of a session without one.
     async fn new_pane(&self, launch: &Launch) -> Outcome<String> {
         let title = label(&launch.title);
         let group = label(launch.topic.as_deref().unwrap_or(&launch.title));
-        let listed = self.run(&["workspace", "list"]).await.map_err(translate)?;
-        let workspace = listed["workspaces"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|workspace| launch.topic.is_some() && workspace["label"] == group)
-            .and_then(|workspace| workspace["workspace_id"].as_str());
+        let workspace = match &launch.topic {
+            Some(topic) => self.workspace_of(topic).await?,
+            None => None,
+        };
         let directory = launch.directory.as_str();
-        let created = match workspace {
+        let created = match &workspace {
             Some(id) => {
                 self.run(&[
                     "tab",
@@ -292,6 +303,55 @@ impl<C: Cli> Backend for Herdr<C> {
         }
     }
 
+    async fn place(&self, session: String, topic: String, title: String) -> Outcome<Placed> {
+        let agents = self.agents().await?;
+        let Some(agent) = agents.iter().find(|agent| agent.runs(&session)) else {
+            return Ok(Placed::NotDisplayed);
+        };
+        let title = label(&title);
+        let focus = if agent.focused {
+            "--focus"
+        } else {
+            "--no-focus"
+        };
+        let workspace = self.workspace_of(&topic).await?;
+        match &workspace {
+            Some(id) if *id == agent.workspace_id => {
+                self.run(&["tab", "rename", &agent.tab_id, title]).await
+            }
+            Some(id) => {
+                self.run(&[
+                    "pane",
+                    "move",
+                    &agent.pane_id,
+                    "--new-tab",
+                    "--workspace",
+                    id,
+                    "--label",
+                    title,
+                    focus,
+                ])
+                .await
+            }
+            None => {
+                self.run(&[
+                    "pane",
+                    "move",
+                    &agent.pane_id,
+                    "--new-workspace",
+                    "--label",
+                    label(&topic),
+                    "--tab-label",
+                    title,
+                    focus,
+                ])
+                .await
+            }
+        }
+        .map_err(translate)?;
+        Ok(Placed::WithTopic)
+    }
+
     async fn settled(&self, session: String) -> Outcome<()> {
         let pane = self.pane_of(&session).await?;
         self.run(&["agent", "wait", &pane, "--until", "idle", "--until", "done"])
@@ -388,6 +448,9 @@ mod tests {
     fn agent(status: &str, name: Option<&str>, session: Option<&str>) -> Value {
         json!({"agents": [{
             "pane_id": "p1",
+            "tab_id": "t1",
+            "workspace_id": "w-Docs",
+            "focused": status == "working",
             "agent_status": status,
             "name": name,
             "agent_session": session.map(|value| json!({"value": value})),
@@ -502,6 +565,58 @@ mod tests {
 
             assert_eq!(states[ID], expected, "{status} {name:?} {session:?}");
         }
+    }
+
+    async fn placed_in(topic: &str, status: &str) -> (Outcome<Placed>, Vec<String>) {
+        let (herdr, calls) = herdr(vec![
+            ("agent list", Ok(agent(status, None, Some(ID)))),
+            ("workspace list", Ok(workspaces(&["Docs", "SBOM"]))),
+        ]);
+        let placed = herdr
+            .place(ID.to_owned(), topic.to_owned(), "shared CI".to_owned())
+            .await;
+        let calls = calls.lock().unwrap()[2..].to_vec();
+        (placed, calls)
+    }
+
+    #[tokio::test]
+    async fn moves_a_session_to_the_workspace_of_its_topic() {
+        let (placed, calls) = placed_in("SBOM", "idle").await;
+
+        assert_eq!(placed, Ok(Placed::WithTopic));
+        assert_eq!(
+            calls,
+            ["pane move p1 --new-tab --workspace w-SBOM --label shared CI --no-focus"]
+        );
+    }
+
+    #[tokio::test]
+    async fn creates_the_workspace_a_session_moves_to_and_keeps_it_in_focus() {
+        let (_, calls) = placed_in("Billing", "working").await;
+
+        assert_eq!(
+            calls,
+            ["pane move p1 --new-workspace --label Billing --tab-label shared CI --focus"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_already_beside_its_topic_only_gets_its_title() {
+        let (_, calls) = placed_in("Docs", "idle").await;
+
+        assert_eq!(calls, ["tab rename t1 shared CI"]);
+    }
+
+    #[tokio::test]
+    async fn a_session_herdr_does_not_run_is_not_displayed() {
+        let (herdr, calls) = herdr(vec![("agent list", Ok(agent("idle", None, Some("other"))))]);
+
+        let placed = herdr
+            .place(ID.to_owned(), "SBOM".to_owned(), "shared CI".to_owned())
+            .await;
+
+        assert_eq!(placed, Ok(Placed::NotDisplayed));
+        assert_eq!(*calls.lock().unwrap(), ["agent list"]);
     }
 
     #[tokio::test]

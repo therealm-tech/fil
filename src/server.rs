@@ -8,7 +8,7 @@ use rmcp::{Json, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::backend::{Backend, BackendError, Launch, Opened, SessionState, Start};
+use crate::backend::{Backend, BackendError, Launch, Opened, Placed, SessionState, Start};
 use crate::store::{Session, Store, StoreError, Topic};
 use crate::topic::{InvalidName, TopicName};
 
@@ -50,7 +50,8 @@ struct ShowParams {
 struct AssignParams {
     /// The topic the session goes to, replacing the one it had.
     topic: String,
-    /// What the session works on, in a few words. Required the first time a session is assigned.
+    /// The title of its tab: what the session works on, in two to four words. Never the request to
+    /// assign it. Required the first time a session is assigned.
     #[serde(default)]
     title: Option<String>,
     /// The id of another session, as `topic_show` gives it. Leave out for this session.
@@ -78,7 +79,7 @@ struct ResumeParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct StartParams {
-    /// What the session works on, in a few words.
+    /// The title of its tab: what the session works on, in two to four words.
     title: String,
     /// The absolute path of the directory it starts in, usually a repository.
     directory: String,
@@ -97,6 +98,24 @@ struct StartParams {
 struct SessionParams {
     /// The id of the session, as `topic_show` gives it.
     session: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct Assigned {
+    topic: TopicView,
+    /// Where the user now sees the session. The session is in the topic either way.
+    display: Display,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Display {
+    /// Next to the other sessions of the topic.
+    WithTopic,
+    /// Nowhere fil can move it from: it is closed, or open somewhere fil does not manage.
+    NotDisplayed,
+    /// Where it was, because it could not be moved: tell the user.
+    NotMoved,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -290,7 +309,7 @@ impl<B: Backend + 'static> TopicServer<B> {
     }
 
     #[tool(
-        description = "Puts a session in an existing topic, this session by default, and returns the topic.",
+        description = "Puts a session in an existing topic, this session by default, and moves it next to the others of the topic on the user's screen, without interrupting it.",
         annotations(
             destructive_hint = false,
             idempotent_hint = true,
@@ -300,7 +319,7 @@ impl<B: Backend + 'static> TopicServer<B> {
     async fn session_assign(
         &self,
         Parameters(params): Parameters<AssignParams>,
-    ) -> Result<Json<TopicView>, String> {
+    ) -> Result<Json<Assigned>, String> {
         self.assign(params).await.map(Json).map_err(refused)
     }
 
@@ -648,7 +667,7 @@ impl<B: Backend + 'static> TopicServer<B> {
         }
     }
 
-    async fn assign(&self, params: AssignParams) -> Result<TopicView, Refusal> {
+    async fn assign(&self, params: AssignParams) -> Result<Assigned, Refusal> {
         let topic = self.find(&TopicName::parse(&params.topic)?).await?;
         let title = params
             .title
@@ -679,7 +698,22 @@ impl<B: Backend + 'static> TopicServer<B> {
         };
         self.store.save_session(&session).await?;
         tracing::info!(session = %session.id, topic = %topic.name, "session assigned");
-        self.view(topic).await
+        let placed = self
+            .backend
+            .place(session.id, topic.name.clone(), session.title)
+            .await;
+        let display = match placed {
+            Ok(Placed::WithTopic) => Display::WithTopic,
+            Ok(Placed::NotDisplayed) => Display::NotDisplayed,
+            Err(error) => {
+                tracing::warn!(%error, "the session stays where it is displayed");
+                Display::NotMoved
+            }
+        };
+        Ok(Assigned {
+            topic: self.view(topic).await?,
+            display,
+        })
     }
 
     async fn current(&self) -> Result<Option<Topic>, Refusal> {
@@ -795,7 +829,8 @@ mod tests {
         let view = server(&pool, "s1")
             .assign(to("sbom", Some("shared CI"), None))
             .await
-            .unwrap();
+            .unwrap()
+            .topic;
 
         assert_eq!(
             view.sessions,
@@ -818,7 +853,8 @@ mod tests {
         let view = server(&pool, "s2")
             .assign(to("Docs", None, Some("s1")))
             .await
-            .unwrap();
+            .unwrap()
+            .topic;
 
         assert_eq!(view.sessions[0].title, "work of s1");
         assert_eq!(view.sessions[0].directory, "/work/s1");
@@ -846,6 +882,41 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(Refusal::NoTitle)));
+    }
+
+    #[sqlx::test]
+    async fn an_assigned_session_moves_next_to_its_topic(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        let mut backend = in_states(&[("s1", SessionState::Working)]);
+        backend
+            .expect_place()
+            .withf(|id, topic, title| id == "s1" && topic == "SBOM" && title == "shared CI")
+            .times(1)
+            .returning(|_, _, _| Box::pin(async { Ok(Placed::WithTopic) }));
+
+        let assigned = with_backend(&pool, "s1", backend)
+            .assign(to("sbom", Some("shared CI"), None))
+            .await
+            .unwrap();
+
+        assert_eq!(assigned.display, Display::WithTopic);
+    }
+
+    #[sqlx::test]
+    async fn a_session_that_cannot_be_moved_is_assigned_anyway(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        let mut backend = in_states(&[("s1", SessionState::Working)]);
+        backend
+            .expect_place()
+            .returning(|_, _, _| Box::pin(async { Err(BackendError::Failed) }));
+
+        let assigned = with_backend(&pool, "s1", backend)
+            .assign(to("SBOM", Some("shared CI"), None))
+            .await
+            .unwrap();
+
+        assert_eq!(assigned.display, Display::NotMoved);
+        assert_eq!(assigned.topic.sessions.len(), 1);
     }
 
     #[sqlx::test]
