@@ -41,7 +41,7 @@ topic and starts with none.
 | `topic_show` | gives a topic's sessions; the calling session's topic by default |
 | `topic_park` | keeps a note on a topic and closes its open sessions |
 | `topic_resume` | gives the note, and reopens the sessions that parking closed |
-| `session_assign` | moves a session, the calling one by default, to an existing topic |
+| `session_assign` | puts a session, the calling one by default, in an existing topic, and moves it there on screen |
 | `session_start` | opens a session in any directory, and gives it a brief |
 | `session_resume` | reopens one closed session |
 
@@ -82,6 +82,9 @@ never answers: it reports that the user is needed, and a new session gets its br
 
 - **fil closes a pane, not a tab.** The user may have split the tab of a session to run something
   beside it, which closing the tab would kill.
+- **Assigning a session moves its pane.** herdr moves a pane between workspaces without restarting
+  what runs in it, so a session joins its topic in the middle of a turn. The focus follows only when
+  the user is looking at that session. The assignment stands even when the move fails.
 - **herdr agents carry a name made from the session id.** herdr learns the id itself from a hook,
   which has not run while the agent asks to trust its directory. The name identifies the session
   meanwhile.
@@ -98,8 +101,6 @@ never answers: it reports that the user is needed, and a new session gets its br
 
 - Sessions are Claude Code's: `Herdr` starts no other agent.
 - A session open outside the backend, such as in another terminal, reads as closed.
-- Assigning a session that is open does not move it: it joins the topic's workspace when the topic
-  is resumed.
 - A brief waiting for the user is lost if the session that wrote it closes first.
 - An agent that does not set `CLAUDE_CODE_SESSION_ID` can read topics, but cannot assign its own
   session.

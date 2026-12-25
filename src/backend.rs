@@ -49,6 +49,13 @@ pub enum Opened {
     NeedsUser,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    WithTopic,
+    /// The backend does not display the session, so there was nothing to move.
+    NotDisplayed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BackendError {
     #[error(
@@ -74,6 +81,15 @@ pub trait Backend: Send + Sync {
     /// Opens a session without taking the user's focus.
     fn open(&self, launch: Launch) -> impl Future<Output = Outcome<Opened>> + Send;
 
+    /// Moves a session next to the others of `topic`, without interrupting it. The user's focus
+    /// follows only a session they are looking at.
+    fn place(
+        &self,
+        session: String,
+        topic: String,
+        title: String,
+    ) -> impl Future<Output = Outcome<Placed>> + Send;
+
     /// Returns once the agent's turn is over, however long that takes.
     fn settled(&self, session: String) -> impl Future<Output = Outcome<()>> + Send;
 
@@ -97,6 +113,15 @@ impl Backend for Detached {
 
     fn open(&self, _launch: Launch) -> impl Future<Output = Outcome<Opened>> + Send {
         ready(Err(BackendError::Unsupported))
+    }
+
+    fn place(
+        &self,
+        _session: String,
+        _topic: String,
+        _title: String,
+    ) -> impl Future<Output = Outcome<Placed>> + Send {
+        ready(Ok(Placed::NotDisplayed))
     }
 
     fn settled(&self, _session: String) -> impl Future<Output = Outcome<()>> + Send {
