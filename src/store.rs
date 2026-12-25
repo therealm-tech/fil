@@ -1,0 +1,205 @@
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+use sqlx::migrate::{MigrateError, Migrator};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
+use sqlx::{FromRow, SqlitePool};
+
+use crate::topic::TopicName;
+
+static MIGRATIONS: Migrator = sqlx::migrate!();
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("the topic `{0}` already exists")]
+    TopicExists(TopicName),
+    #[error("the database failed: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error("the database could not be migrated: {0}")]
+    Migration(#[from] MigrateError),
+    #[error("the database files could not be prepared: {0}")]
+    Files(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct Topic {
+    pub id: i64,
+    pub name: String,
+    pub goal: String,
+}
+
+#[derive(Debug, PartialEq, Eq, FromRow)]
+pub struct TopicSummary {
+    pub name: String,
+    pub goal: String,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct Session {
+    pub id: String,
+    pub topic_id: i64,
+    pub title: String,
+    pub directory: String,
+}
+
+#[derive(Clone)]
+pub struct Store {
+    pool: SqlitePool,
+}
+
+/// Held until the file is dropped.
+async fn lock(path: PathBuf) -> std::io::Result<File> {
+    tokio::task::spawn_blocking(move || {
+        let file = File::create(path)?;
+        file.lock()?;
+        Ok(file)
+    })
+    .await?
+}
+
+impl Store {
+    pub async fn open(path: &Path) -> Result<Self, StoreError> {
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        // Every session runs a process of its own. Without this lock, two of them opening a new
+        // database at once fail with "database is locked" while it switches to WAL, or on each
+        // other's migrations, which sqlx does not lock on SQLite.
+        let opening = lock(path.with_extension("lock")).await?;
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal);
+        let pool = SqlitePool::connect_with(options).await?;
+        MIGRATIONS.run(&pool).await?;
+        drop(opening);
+        tracing::debug!(path = %path.display(), "database open");
+        Ok(Self { pool })
+    }
+
+    pub async fn create_topic(&self, name: &TopicName, goal: &str) -> Result<(), StoreError> {
+        sqlx::query("INSERT INTO topics (name, goal) VALUES (?, ?)")
+            .bind(name.as_str())
+            .bind(goal)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| match error.as_database_error() {
+                Some(e) if e.is_unique_violation() => StoreError::TopicExists(name.clone()),
+                _ => error.into(),
+            })?;
+        Ok(())
+    }
+
+    pub async fn topics(&self) -> Result<Vec<TopicSummary>, StoreError> {
+        Ok(sqlx::query_as(include_str!("../queries/list_topics.sql"))
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    pub async fn topic(&self, name: &TopicName) -> Result<Option<Topic>, StoreError> {
+        Ok(
+            sqlx::query_as("SELECT id, name, goal FROM topics WHERE name = ?")
+                .bind(name.as_str())
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn topic_of(&self, session: &str) -> Result<Option<Topic>, StoreError> {
+        Ok(sqlx::query_as(
+            "SELECT topics.id, topics.name, topics.goal FROM topics \
+             INNER JOIN sessions ON topics.id = sessions.topic_id WHERE sessions.id = ?",
+        )
+        .bind(session)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn sessions(&self, topic: &Topic) -> Result<Vec<Session>, StoreError> {
+        Ok(sqlx::query_as(
+            "SELECT id, topic_id, title, directory FROM sessions WHERE topic_id = ? ORDER BY title",
+        )
+        .bind(topic.id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn session(&self, id: &str) -> Result<Option<Session>, StoreError> {
+        Ok(
+            sqlx::query_as("SELECT id, topic_id, title, directory FROM sessions WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn save_session(&self, session: &Session) -> Result<(), StoreError> {
+        sqlx::query(include_str!("../queries/upsert_session.sql"))
+            .bind(&session.id)
+            .bind(session.topic_id)
+            .bind(&session.title)
+            .bind(&session.directory)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl From<SqlitePool> for Store {
+    fn from(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(raw: &str) -> TopicName {
+        TopicName::parse(raw).unwrap()
+    }
+
+    #[sqlx::test]
+    async fn refuses_a_second_topic_whose_name_differs_only_by_case(pool: SqlitePool) {
+        let store = Store::from(pool);
+        store.create_topic(&name("SBOM"), "").await.unwrap();
+
+        let result = store.create_topic(&name("sbom"), "").await;
+
+        assert!(matches!(result, Err(StoreError::TopicExists(_))));
+    }
+
+    #[tokio::test]
+    async fn keeps_topics_across_processes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing/fil.db");
+        let first = Store::open(&path).await.unwrap();
+        first
+            .create_topic(&name("SBOM"), "ship them")
+            .await
+            .unwrap();
+
+        let topic = Store::open(&path).await.unwrap().topic(&name("SBOM")).await;
+
+        assert_eq!(topic.unwrap().unwrap().goal, "ship them");
+    }
+
+    #[tokio::test]
+    async fn opens_from_several_processes_at_once_on_a_new_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("fil.db");
+
+        let results = tokio::join!(
+            Store::open(&path),
+            Store::open(&path),
+            Store::open(&path),
+            Store::open(&path)
+        );
+
+        for result in [results.0, results.1, results.2, results.3] {
+            assert!(result.is_ok(), "{:?}", result.err());
+        }
+    }
+}

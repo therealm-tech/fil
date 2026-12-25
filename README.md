@@ -1,2 +1,83 @@
 # fil
-Groups coding-agent sessions by topic, driven by the agents over MCP
+
+Groups coding-agent sessions by topic, driven by the agents themselves over MCP.
+
+## Description
+
+A topic is any name given to a piece of work: a whole project, or an effort that spans several
+repositories. fil remembers which agent sessions belong to it, where each one started and what it
+works on.
+
+The user talks to their agent ("this one is for the SBOM rollout", "what is in that topic?") and
+the agent calls fil. fil opens no session and closes none: it keeps track of them.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the reasoning behind it.
+
+## The need
+
+Working with agents means having many sessions open at once. Terminals and agents group them by
+directory, but work does not follow directories: rolling out one CI change over ten repositories
+is ten sessions in ten places, while one repository holds sessions that have nothing in common.
+
+Without a tool, what ties them together lives in the user's head, or in tab names kept up by hand.
+With fil, saying it once to the agent is enough, and any later session can list what a topic holds.
+
+## Getting started
+
+### Prerequisites
+
+- macOS or Linux.
+- [mise](https://mise.jdx.dev/installing-mise.html), which installs the Rust toolchain.
+- An agent that speaks MCP, such as
+  [Claude Code](https://docs.claude.com/en/docs/claude-code).
+
+### Installation
+
+```sh
+git clone https://github.com/therealm-tech/fil.git
+```
+
+```sh
+cd fil
+```
+
+```sh
+mise trust
+```
+
+```sh
+mise install
+```
+
+```sh
+mise exec -- task install
+```
+
+Then declare it to Claude Code, for every project:
+
+```sh
+claude mcp add --scope user fil -- ~/.cargo/bin/fil mcp
+```
+
+### Configuration
+
+Each variable has a flag of the same purpose, listed by `fil --help`.
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `FIL_DATABASE` | no | `$XDG_DATA_HOME/fil/fil.db`, or `~/.local/share/fil/fil.db` | SQLite database |
+| `FIL_LOG_FILTER` | no | `info` | `tracing` filter directive |
+| `FIL_LOG_FORMAT` | no | `text` | `text` or `json`, written to stderr |
+| `CLAUDE_CODE_SESSION_ID` | no | — | Session the calling agent runs in; Claude Code sets it |
+
+### Usage
+
+Ask the agent, in a new session:
+
+- "Create a topic for the SBOM rollout, and put this session in it."
+- "Which topics do I have?"
+- "What is in the SBOM topic?"
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
