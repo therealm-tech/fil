@@ -36,8 +36,11 @@ A subset, by name:
 task test -- assigns_the_calling_session
 ```
 
-The tests need no service: each one gets a SQLite database of its own. `task coverage` measures
-their coverage, and writes an HTML report to `target/llvm-cov/html/`.
+The tests need no service: each one gets a SQLite database of its own, and herdr is mocked.
+`task coverage` measures the coverage, and writes an HTML report to `target/llvm-cov/html/`.
+
+Try a change to the herdr backend on a server of its own, never the one you work in: start it with
+`herdr --session <name> server`, and point `HERDR_SOCKET_PATH` at its socket.
 
 New behaviour comes with tests, and a fix with a regression test.
 

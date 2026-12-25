@@ -9,7 +9,8 @@ repositories. fil remembers which agent sessions belong to it, where each one st
 works on.
 
 The user talks to their agent ("this one is for the SBOM rollout", "what is in that topic?") and
-the agent calls fil. fil opens no session and closes none: it keeps track of them.
+the agent calls fil. Parking a topic keeps a note of where the work stands and closes its sessions;
+resuming it reopens them with their conversations.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the reasoning behind it.
 
@@ -20,7 +21,8 @@ directory, but work does not follow directories: rolling out one CI change over 
 is ten sessions in ten places, while one repository holds sessions that have nothing in common.
 
 Without a tool, what ties them together lives in the user's head, or in tab names kept up by hand.
-With fil, saying it once to the agent is enough, and any later session can list what a topic holds.
+With fil, "park this topic" clears the screen, and "back to the SBOM rollout" brings everything
+back days later, from any session.
 
 ## Getting started
 
@@ -28,8 +30,9 @@ With fil, saying it once to the agent is enough, and any later session can list 
 
 - macOS or Linux.
 - [mise](https://mise.jdx.dev/installing-mise.html), which installs the Rust toolchain.
-- An agent that speaks MCP, such as
-  [Claude Code](https://docs.claude.com/en/docs/claude-code).
+- [Claude Code](https://docs.claude.com/en/docs/claude-code).
+- [herdr](https://herdr.dev), with its Claude Code integration, to open and close sessions. Without
+  it, fil only keeps track of them.
 
 ### Installation
 
@@ -56,7 +59,7 @@ mise exec -- task install
 Then declare it to Claude Code, for every project:
 
 ```sh
-claude mcp add --scope user fil -- ~/.cargo/bin/fil mcp
+claude mcp add --scope user --env FIL_BACKEND=herdr fil -- ~/.cargo/bin/fil mcp
 ```
 
 ### Configuration
@@ -66,6 +69,7 @@ Each variable has a flag of the same purpose, listed by `fil --help`.
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `FIL_DATABASE` | no | `$XDG_DATA_HOME/fil/fil.db`, or `~/.local/share/fil/fil.db` | SQLite database |
+| `FIL_BACKEND` | no | `none` | What displays the sessions: `herdr`, or `none` |
 | `FIL_LOG_FILTER` | no | `info` | `tracing` filter directive |
 | `FIL_LOG_FORMAT` | no | `text` | `text` or `json`, written to stderr |
 | `CLAUDE_CODE_SESSION_ID` | no | — | Session the calling agent runs in; Claude Code sets it |
@@ -76,7 +80,9 @@ Ask the agent, in a new session:
 
 - "Create a topic for the SBOM rollout, and put this session in it."
 - "Which topics do I have?"
-- "What is in the SBOM topic?"
+- "Open a session in `~/src/api` to discuss its SBOM."
+- "Park this topic."
+- "Back to the SBOM rollout: where was I?"
 
 ## Contributing
 
