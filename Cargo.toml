@@ -1,0 +1,32 @@
+[package]
+name = "fil"
+version = "0.1.0"
+edition = "2024"
+description = "Groups coding-agent sessions by topic, driven by the agents over MCP"
+repository = "https://github.com/therealm-tech/fil"
+publish = false
+
+[dependencies]
+clap = { version = "=4.6.10", features = ["derive", "env"] }
+rmcp = { version = "=3.17.0", default-features = false, features = ["macros", "server", "transport-io"] }
+schemars = "=1.2.3"
+serde = { version = "=1.0.230", features = ["derive"] }
+sqlx = { version = "=0.9.1", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite-bundled"] }
+thiserror = "=2.0.24"
+tokio = { version = "=1.55.0", features = ["fs", "macros", "rt-multi-thread", "signal"] }
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter", "json"] }
+
+[dev-dependencies]
+mockall = "=0.15.0"
+rmcp = { version = "=3.17.0", default-features = false, features = ["client"] }
+serde_json = "=1.0.157"
+tempfile = "=3.27.0"
+tokio = { version = "=1.55.0", features = ["io-util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
