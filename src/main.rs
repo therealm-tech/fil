@@ -11,34 +11,79 @@ mod server;
 mod store;
 mod topic;
 
-use std::error::Error;
+use std::io;
 use std::path::Path;
+use std::process::ExitCode;
 
 use clap::Parser;
 use rmcp::ServiceExt;
+use rmcp::service::ServerInitializeError;
+use tokio::task::JoinError;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::ParseError;
 
 use crate::backend::herdr::Herdr;
 use crate::backend::{Backend, BackendError, Detached};
 use crate::caller::Caller;
-use crate::config::{BackendKind, Cli, Command, LogFormat, McpArgs};
+use crate::config::{BackendKind, Cli, Command, LogFormat, McpArgs, NoHome};
 use crate::forge::Forges;
 use crate::hook::ToolUse;
 use crate::scope::Scopes;
 use crate::server::TopicServer;
-use crate::store::Store;
+use crate::store::{Store, StoreError};
+
+#[derive(Debug, thiserror::Error)]
+enum Error {
+    #[error("the log filter is invalid: {0}")]
+    LogFilter(#[from] ParseError),
+    #[error(transparent)]
+    NoHome(#[from] NoHome),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("the current directory could not be read: {0}")]
+    Directory(io::Error),
+    #[error("the hook input could not be read: {0}")]
+    Input(io::Error),
+    #[error("the hook input is not what Claude Code sends: {0}")]
+    ToolUse(#[from] serde_json::Error),
+    #[error("the terminal could not be used: {0}")]
+    Terminal(io::Error),
+    #[error("the MCP client did not connect: {0}")]
+    Connection(#[from] Box<ServerInitializeError>),
+    #[error("the MCP server stopped: {0}")]
+    Server(#[from] JoinError),
+    #[error("signals could not be listened to: {0}")]
+    Signal(io::Error),
+}
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+async fn main() -> ExitCode {
     let cli = Cli::parse();
+    let result = match init_logs(&cli) {
+        Ok(()) => run(cli).await,
+        Err(error) => Err(error.into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn init_logs(cli: &Cli) -> Result<(), ParseError> {
     let logs = tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_new(&cli.log_filter)?)
-        .with_writer(std::io::stderr);
+        .with_writer(io::stderr);
     match cli.log_format {
         LogFormat::Text => logs.init(),
         LogFormat::Json => logs.json().init(),
     }
+    Ok(())
+}
 
+async fn run(cli: Cli) -> Result<(), Error> {
     let database = cli.database_path()?;
     match cli.command {
         Command::Mcp(args) => {
@@ -57,13 +102,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 BackendKind::None => Err(BackendError::Unsupported),
                 BackendKind::Herdr => Herdr::new(args.herdr_pane).current().await,
             };
-            Ok(browse::run(&database, session).await?)
+            browse::run(&database, session)
+                .await
+                .map_err(Error::Terminal)
         }
     }
 }
 
-async fn record(database: &Path) -> Result<(), Box<dyn Error>> {
-    let tool_use: ToolUse = serde_json::from_str(&std::io::read_to_string(std::io::stdin())?)?;
+async fn record(database: &Path) -> Result<(), Error> {
+    let input = io::read_to_string(io::stdin()).map_err(Error::Input)?;
+    let tool_use: ToolUse = serde_json::from_str(&input)?;
     let opened = tool_use.opened();
     // The hook runs after every command: only the few that open a pull request need the database.
     if opened.is_empty() {
@@ -81,8 +129,9 @@ async fn serve_mcp(
     store: Store,
     backend: impl Backend + 'static,
     args: McpArgs,
-) -> Result<(), Box<dyn Error>> {
-    let directory = std::env::current_dir()?.display().to_string();
+) -> Result<(), Error> {
+    let directory = std::env::current_dir().map_err(Error::Directory)?;
+    let directory = directory.display().to_string();
     tracing::debug!(session = ?args.session_id, %directory, "serving MCP");
     let caller = Caller::new(args.session_id, directory);
     let server = TopicServer::new(store, backend, Forges, caller, Scopes::new(args.scopes));
@@ -90,17 +139,20 @@ async fn serve_mcp(
     if let Some(watch) = server.watch() {
         tokio::spawn(watch.run());
     }
-    let service = server.serve(rmcp::transport::stdio()).await?;
+    let service = server
+        .serve(rmcp::transport::stdio())
+        .await
+        .map_err(Box::new)?;
     tokio::select! {
         reason = service.waiting() => tracing::debug!(reason = ?reason?, "client gone"),
-        signal = shutdown_signal() => tracing::debug!(signal = signal?, "stopped"),
+        signal = shutdown_signal() => tracing::debug!(signal = signal.map_err(Error::Signal)?, "stopped"),
     }
     // tokio reads stdin on a blocking thread that a runtime shutdown would wait for.
     std::process::exit(0)
 }
 
 #[cfg(unix)]
-async fn shutdown_signal() -> std::io::Result<&'static str> {
+async fn shutdown_signal() -> io::Result<&'static str> {
     use tokio::signal::unix::{SignalKind, signal};
 
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -112,7 +164,27 @@ async fn shutdown_signal() -> std::io::Result<&'static str> {
 }
 
 #[cfg(not(unix))]
-async fn shutdown_signal() -> std::io::Result<&'static str> {
+async fn shutdown_signal() -> io::Result<&'static str> {
     tokio::signal::ctrl_c().await?;
     Ok("interrupt")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_database_that_cannot_be_opened_is_explained_in_words() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let database = file.path().join("fil.db");
+        let cli = Cli::parse_from(["fil", "--database", database.to_str().unwrap(), "mcp"]);
+
+        let error = run(cli).await.unwrap_err();
+
+        let message = error.to_string();
+        assert!(
+            message.starts_with("the database files could not be prepared: "),
+            "{message}"
+        );
+    }
 }

@@ -545,10 +545,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         &self,
         Parameters(params): Parameters<SendParams>,
     ) -> Result<Json<Sent>, String> {
-        self.tell(params)
-            .await
-            .map(Json)
-            .map_err(|refusal| refusal.to_string())
+        self.tell(params).await.map(Json).map_err(refused)
     }
 
     #[tool(

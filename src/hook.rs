@@ -27,12 +27,14 @@ impl ToolUse {
             return Vec::new();
         }
         // Both tools print the URL alone on its line. One inside a sentence is only mentioned.
-        self.tool_response["stdout"]
+        let opened: Vec<_> = self.tool_response["stdout"]
             .as_str()
             .unwrap_or_default()
             .lines()
             .filter_map(|line| PullRequestUrl::parse(line).ok())
-            .collect()
+            .collect();
+        tracing::debug!(session = %self.session_id, count = opened.len(), "opening command read");
+        opened
     }
 }
 
