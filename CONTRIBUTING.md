@@ -21,6 +21,10 @@ mise install
 task setup
 ```
 
+`task setup` installs the git hooks, and deploys the agent skills [`pollen.yaml`](pollen.yaml)
+declares into `.claude/skills/` and `.agents/skills/`. To add a skill, declare it in `pollen.yaml`:
+[pollen](https://github.com/groupbees/pollen) manages both directories, and git ignores them.
+
 The setup works when `task test` passes. See [README.md](README.md#getting-started) for running
 fil. To try a change without touching your own topics, point `FIL_DATABASE` at another file.
 
@@ -46,7 +50,7 @@ New behaviour comes with tests, and a fix with a regression test.
 
 ## Pre-commit hooks
 
-`task setup` installs them, and they must pass before a push. The whole repository:
+They must pass before a push. The whole repository:
 
 ```sh
 task lint
