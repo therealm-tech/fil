@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::future::{Future, ready};
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub mod herdr;
 pub mod herdr_core;
@@ -14,7 +14,8 @@ mod input;
 mod title;
 
 /// The program a session runs, which alone can reopen it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
 #[sqlx(rename_all = "snake_case")]
 pub enum AgentKind {
     ClaudeCode,

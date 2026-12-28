@@ -240,10 +240,8 @@ the one you look at: leave them unset.
 ### Pi sessions in herdr
 
 They are listed, parked, reopened with their conversation, and get messages, like those of Claude
-Code. Two things differ:
-
-- `session_start` opens a Claude Code session, whichever agent asks;
-- a message waits until the input box is empty, since Pi cannot set a draft aside.
+Code, and a session started from Pi runs Pi. Only messages differ: they wait until the input box is
+empty, since Pi cannot set a draft aside.
 
 ### Pull requests in the side bar
 
@@ -398,7 +396,8 @@ herdr-core sets `HC_TERMINAL_ID`, which tells fil the terminal an agent runs in:
 - Pull requests are not shown beside the sessions: ask the agent for those of the topic.
 - The Herdr app keeps its own arrangement: a session that joins a topic stays where it is on screen,
   and the space of a topic is named after a directory.
-- A Pi session is seen only when fil reopened it.
+- A Pi session is seen only when fil opened it. From one you opened yourself, ask for a Pi session by
+  name: `session_start` opens Claude Code otherwise.
 
 ## Contributing
 
