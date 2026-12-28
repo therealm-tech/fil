@@ -4,7 +4,8 @@
 
 fil is one binary. `fil mcp` is an MCP server over stdio that an agent starts with each of its
 sessions. The servers share nothing but a SQLite database. `fil hook` is a short-lived process that
-Claude Code runs after each command of an agent.
+Claude Code runs after each command of an agent. `fil browse` is one too, which the user runs from a
+key of what displays the sessions.
 
 ```mermaid
 flowchart LR
@@ -20,6 +21,10 @@ flowchart LR
   agent1 -.->|after each command| hook[fil hook]
   hook -->|records opened pull requests| db
   fil1 -->|reads pull requests with gh and glab| forges[GitHub, GitLab]
+  user -.->|presses a key| browse[fil browse]
+  browse -->|reads pull requests of the session| db
+  browse -->|asks which session is on screen| backend
+  browse -->|reads which are open| forges
 ```
 
 ## Components
@@ -42,6 +47,8 @@ flowchart LR
   with `glab`, at the same time and for several of them per request.
 - **Glance** ([`src/glance.rs`](src/glance.rs)): the pull requests that the user sees under
   sessions and topics.
+- **Browse** ([`src/browse.rs`](src/browse.rs)): opens a pull request of the session on screen in the
+  browser, and lists them when several are open.
 
 ## The contract with the agent
 
@@ -163,6 +170,10 @@ be read has an unknown state: the topic is shown all the same.
   directory. Without an input box on the screen, fil reports that the user is needed.
 - **The database holds only sessions that have a topic.** The others are read from the backend when
   asked for, so any open session can be assigned, from any other, under the title its tab shows.
+- **A key opens a pull request, not a click.** herdr shows the side bar values as plain text, without
+  links or actions. The key opens a popup, since a list needs a terminal to choose from.
+- **`fil browse` keeps what it cannot read.** A pull request whose state is unknown may be open, so it
+  is offered like the others.
 - **`GITLAB_TOKEN` only goes to gitlab.com.** `glab` sends it to any host it is asked about, instead of
   the token it holds for that host. fil hides it from `glab` for every other instance.
 - **herdr agents carry a name made from the session id.** herdr learns the id itself from a hook,

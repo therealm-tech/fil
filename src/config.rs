@@ -54,6 +54,15 @@ pub enum Command {
     Mcp(McpArgs),
     /// Record the pull requests a session opens, from a Claude Code `PostToolUse` hook
     Hook,
+    /// Open a pull request of the session on screen in the browser
+    Browse(BrowseArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct BrowseArgs {
+    /// herdr pane the user looks at, which herdr sets by itself for the commands it binds to keys
+    #[arg(long, env = "HERDR_ACTIVE_PANE_ID")]
+    pub herdr_pane: Option<String>,
 }
 
 #[derive(Debug, Args)]

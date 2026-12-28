@@ -1,4 +1,5 @@
 mod backend;
+mod browse;
 mod caller;
 mod config;
 mod forge;
@@ -18,7 +19,7 @@ use rmcp::ServiceExt;
 use tracing_subscriber::EnvFilter;
 
 use crate::backend::herdr::Herdr;
-use crate::backend::{Backend, Detached};
+use crate::backend::{Backend, BackendError, Detached};
 use crate::caller::Caller;
 use crate::config::{BackendKind, Cli, Command, LogFormat, McpArgs};
 use crate::forge::Forges;
@@ -51,6 +52,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
         }
         Command::Hook => record(&database).await,
+        Command::Browse(args) => {
+            let session = match cli.backend {
+                BackendKind::None => Err(BackendError::Unsupported),
+                BackendKind::Herdr => Herdr::new(args.herdr_pane).current().await,
+            };
+            Ok(browse::run(&database, session).await?)
+        }
     }
 }
 

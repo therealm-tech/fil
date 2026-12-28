@@ -47,10 +47,10 @@ fn is_merged(read: &PullRequest) -> bool {
     read.state == PullRequestState::Merged
 }
 
-type Read = HashMap<PullRequestUrl, PullRequest>;
+pub type Read = HashMap<PullRequestUrl, PullRequest>;
 
 /// The open ones, what presses the most first.
-fn open<'a>(urls: &'a [PullRequestUrl], read: &Read) -> Vec<(Health, &'a PullRequestUrl)> {
+pub fn open<'a>(urls: &'a [PullRequestUrl], read: &Read) -> Vec<(Health, &'a PullRequestUrl)> {
     let mut open: Vec<_> = urls
         .iter()
         .filter_map(|url| Some((health(read.get(url))?, url)))
@@ -119,7 +119,7 @@ pub struct Watch<B, F> {
     pub caller: Arc<Caller>,
 }
 
-fn urls(opened: &[Opened]) -> Vec<PullRequestUrl> {
+pub fn urls(opened: &[Opened]) -> Vec<PullRequestUrl> {
     opened
         .iter()
         .filter_map(|opened| PullRequestUrl::parse(&opened.url).ok())
