@@ -1,8 +1,9 @@
 # Contributing
 
 Bug reports and feature requests go to the
-[issue tracker](https://github.com/therealm-tech/fil/issues). In short: set up with mise, keep
-`task lint` and `task test` green, open a pull request.
+[issue tracker](https://github.com/therealm-tech/fil/issues), and vulnerabilities through
+[SECURITY.md](SECURITY.md) instead. In short: set up with mise, keep `task lint` and `task test`
+green, open a pull request.
 
 ## Development setup
 
@@ -73,6 +74,7 @@ the same hooks. `sqlfluff fix` and `cargo fmt` fix most formatting findings.
 | [`build.yaml`](.github/workflows/build.yaml) | Windows binary, on `main` and `v*` tags only | `task build`, on Windows |
 | [`security.yaml`](.github/workflows/security.yaml) | known vulnerabilities and secrets | `trivy fs --scanners vuln,secret .` |
 | [`coverage.yaml`](.github/workflows/coverage.yaml) | coverage report, not required | `task coverage` |
+| [`scorecard.yaml`](.github/workflows/scorecard.yaml) | OpenSSF Scorecard grade, on `main` only | — |
 
 `security` also runs every day, so it can fail without a change to the code.
 
