@@ -222,14 +222,15 @@ be read has an unknown state: the topic is shown all the same.
   another way joins a topic with `pr_attach`.
 - Pull requests of a GitHub other than github.com are listed with an unknown state.
 - An approved merge request reads as one without a review: GitLab only says what is missing.
-- `session_start` opens Claude Code sessions only. A Pi session is started by the user, and joins a
-  topic with the [fil-pi](https://github.com/therealm-tech/fil-pi) extension.
-- Without herdr's Pi integration, a Pi session that fil did not reopen reads as closed.
+- `session_start` opens a session of the calling agent, or of the one it is asked for. When the backend
+  does not see the calling session, it opens Claude Code. OpenCode sessions cannot be opened.
+- A Pi session joins a topic with the [fil-pi](https://github.com/therealm-tech/fil-pi) extension.
+- Without herdr's Pi integration, a Pi session that fil did not open reads as closed.
 - No client of herdr-core shows pull requests beside a session: `HerdrCore` shows none.
 - Under the Herdr app, a session that joins a topic is not moved, and a space has the name of a
   directory.
 - `HerdrCore` sees neither the sessions of the other machines of a herdr-core, nor a Pi session that
-  fil did not reopen.
+  fil did not open.
 - Pi looks a conversation up in the directory of the session, and starts an empty one under the same id
   when it is not there.
 - A session open outside the backend, such as in another terminal, reads as closed.

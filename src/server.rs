@@ -141,7 +141,11 @@ struct StartParams {
     /// The topic it belongs to. Leave out for the topic of this session, if it has one.
     #[serde(default)]
     topic: Option<String>,
-    /// The model it runs, such as `opus` or `sonnet`. Leave out for the user's default.
+    /// The agent it runs. Leave out for the one of this session, unless the user names another.
+    #[serde(default)]
+    agent: Option<AgentKind>,
+    /// The model it runs, under a name its agent knows, such as `opus` for Claude Code. Leave out
+    /// for the user's default.
     #[serde(default)]
     model: Option<String>,
 }
@@ -941,12 +945,16 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         {
             return Err(Refusal::OtherScope(params.directory));
         }
+        let agent = match params.agent {
+            Some(agent) => agent,
+            None => self.own_agent().await,
+        };
         let id = uuid::Uuid::new_v4().to_string();
         let result = self
             .backend
             .open(Launch {
                 session: id.clone(),
-                agent: AgentKind::ClaudeCode,
+                agent,
                 topic: topic.as_ref().map(Topic::group),
                 title: title.clone(),
                 directory: params.directory.clone(),
@@ -954,7 +962,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                 start: Start::New,
             })
             .await?;
-        tracing::info!(session = %id, ?result, "session started");
+        tracing::info!(session = %id, ?agent, ?result, "session started");
         if let Some(topic) = &topic {
             let session = Session {
                 id: id.clone(),
@@ -963,7 +971,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                 directory: params.directory,
                 model: params.model,
                 reopen: false,
-                agent: AgentKind::ClaudeCode,
+                agent,
             };
             self.store.save_session(&session).await?;
         }
@@ -986,6 +994,18 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             topic: topic.map(|topic| topic.name),
             state,
         })
+    }
+
+    /// The agent of the calling session, or Claude Code when the backend does not tell.
+    async fn own_agent(&self) -> AgentKind {
+        let displayed = self.backend.sessions().await;
+        let caller = self.caller.session();
+        let agent = match (&displayed, &caller) {
+            (Ok(displayed), Some(id)) => agent_of(displayed, id),
+            _ => None,
+        };
+        tracing::debug!(?caller, ?agent, "agent of the calling session read");
+        agent.unwrap_or(AgentKind::ClaudeCode)
     }
 
     async fn tell(&self, params: SendParams) -> Result<Sent, Refusal> {
@@ -2224,6 +2244,7 @@ mod tests {
             directory: absolute("/"),
             brief: "deploy it".to_owned(),
             topic: topic.map(ToOwned::to_owned),
+            agent: None,
             model: Some("opus".to_owned()),
         }
     }
@@ -2442,7 +2463,7 @@ mod tests {
     #[sqlx::test]
     async fn a_started_session_joins_the_topic_of_the_caller_and_gets_its_brief(pool: SqlitePool) {
         two_sessions(&pool).await;
-        let mut backend = MockBackend::new();
+        let mut backend = in_states(&[]);
         let mut launches = opens(&mut backend, Ok(Opened::Ready));
         backend
             .expect_send()
@@ -2470,9 +2491,70 @@ mod tests {
         assert_eq!(saved.model.as_deref(), Some("opus"));
     }
 
+    async fn agent_started(
+        pool: &SqlitePool,
+        open: Vec<OpenSession>,
+        params: StartParams,
+    ) -> AgentKind {
+        let mut backend = displaying(open, &[]);
+        let mut launches = opens(&mut backend, Ok(Opened::Ready));
+        backend
+            .expect_send()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        with_backend(pool, "s1", backend)
+            .start(params)
+            .await
+            .unwrap();
+        launches.recv().await.unwrap().agent
+    }
+
+    #[sqlx::test]
+    async fn a_started_session_runs_the_agent_of_the_caller(pool: SqlitePool) {
+        let agent = agent_started(&pool, vec![in_pi("s1")], brief(None)).await;
+
+        assert_eq!(agent, AgentKind::Pi);
+    }
+
+    #[sqlx::test]
+    async fn a_started_session_runs_the_agent_asked_for(pool: SqlitePool) {
+        let params = StartParams {
+            agent: Some(AgentKind::ClaudeCode),
+            ..brief(None)
+        };
+
+        let agent = agent_started(&pool, vec![in_pi("s1")], params).await;
+
+        assert_eq!(agent, AgentKind::ClaudeCode);
+    }
+
+    #[sqlx::test]
+    async fn a_session_started_by_an_unseen_caller_runs_claude_code(pool: SqlitePool) {
+        let agent = agent_started(&pool, vec![in_pi("s2")], brief(None)).await;
+
+        assert_eq!(agent, AgentKind::ClaudeCode);
+    }
+
+    #[sqlx::test]
+    async fn a_started_session_is_kept_with_its_agent(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let mut backend = displaying(vec![in_pi("s1")], &[]);
+        let _launches = opens(&mut backend, Ok(Opened::Ready));
+        backend
+            .expect_send()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        let started = with_backend(&pool, "s1", backend)
+            .start(brief(None))
+            .await
+            .unwrap();
+
+        let saved = Store::from(pool).session(&started.id).await.unwrap();
+        assert_eq!(saved.unwrap().agent, AgentKind::Pi);
+    }
+
     #[sqlx::test]
     async fn a_session_started_without_a_topic_has_none(pool: SqlitePool) {
-        let mut backend = MockBackend::new();
+        let mut backend = in_states(&[]);
         let _launches = opens(&mut backend, Ok(Opened::Ready));
         backend
             .expect_send()
@@ -2489,7 +2571,7 @@ mod tests {
     #[sqlx::test]
     async fn the_brief_waits_for_the_user_to_unblock_the_session(pool: SqlitePool) {
         let (sender, mut sent) = mpsc::unbounded_channel();
-        let mut backend = MockBackend::new();
+        let mut backend = in_states(&[]);
         let _launches = opens(&mut backend, Ok(Opened::NeedsUser));
         backend
             .expect_settled()
