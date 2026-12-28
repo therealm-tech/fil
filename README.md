@@ -164,30 +164,35 @@ rows = [
     { token = "$pr1_failing", fg = "#f38ba8" },
     { token = "$pr1_waiting", fg = "#fab387" },
     { token = "$pr1_passing", fg = "#a6e3a1" },
+    { token = "$pr1_draft", fg = "#7f849c" },
     "$pr1",
   ],
   [
     { token = "$pr2_failing", fg = "#f38ba8" },
     { token = "$pr2_waiting", fg = "#fab387" },
     { token = "$pr2_passing", fg = "#a6e3a1" },
+    { token = "$pr2_draft", fg = "#7f849c" },
     "$pr2",
   ],
   [
     { token = "$pr3_failing", fg = "#f38ba8" },
     { token = "$pr3_waiting", fg = "#fab387" },
     { token = "$pr3_passing", fg = "#a6e3a1" },
+    { token = "$pr3_draft", fg = "#7f849c" },
     "$pr3",
   ],
   [
     { token = "$pr4_failing", fg = "#f38ba8" },
     { token = "$pr4_waiting", fg = "#fab387" },
     { token = "$pr4_passing", fg = "#a6e3a1" },
+    { token = "$pr4_draft", fg = "#7f849c" },
     "$pr4",
   ],
   [
     { token = "$pr5_failing", fg = "#f38ba8" },
     { token = "$pr5_waiting", fg = "#fab387" },
     { token = "$pr5_passing", fg = "#a6e3a1" },
+    { token = "$pr5_draft", fg = "#7f849c" },
     "$pr5",
   ],
 ]
@@ -210,9 +215,11 @@ hides the rows left empty:
 | red | `failing` | checks fail, or conflicts |
 | orange | `waiting` | checks run, or changes requested |
 | green | `passing` | checks pass |
+| grey | `draft` | draft, whatever its checks say |
 | none | | no checks, or state unknown |
 
-A topic says how many are open, failing and waiting, such as `4 PRs · • 1 · • 2`.
+A topic says how many are open, failing and waiting, such as `4 PRs · • 1 · • 2`. A draft
+only counts as open.
 
 #### Pull requests in the browser
 
