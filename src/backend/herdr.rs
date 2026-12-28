@@ -12,8 +12,8 @@ use tokio::sync::Mutex;
 
 use self::input::Input;
 use super::{
-    Backend, BackendError, Glance, Launch, OpenSession, Opened, Outcome, Placed, SessionState,
-    Start, Told,
+    Backend, BackendError, Glance, Health, Launch, OpenSession, Opened, Outcome, Placed,
+    SessionState, Start, Told,
 };
 
 const START_TIMEOUT_MS: &str = "60000";
@@ -23,8 +23,19 @@ mod input;
 const STASH: &str = "ctrl+s";
 const STASH_POLL: Duration = Duration::from_millis(100);
 const STASH_POLLS: usize = 20;
-/// The name the side bar rows of the user refer to, as `$prs`.
+/// The names the side bar rows of the user refer to, as `$prs`. A row is a single line, and a colour
+/// belongs to a name: each state has its own.
 const TOKEN: &str = "prs";
+const ITEM_TOKENS: [&str; 5] = ["pr1", "pr2", "pr3", "pr4", "pr5"];
+const STATES: [(Health, &str); 4] = [
+    (Health::Failing, "_failing"),
+    (Health::Waiting, "_waiting"),
+    (Health::Passing, "_passing"),
+    (Health::Unknown, ""),
+];
+const DOT: &str = "•";
+/// herdr refuses a report that names more of them.
+const TOKENS_PER_REPORT: usize = 16;
 const TOKEN_TTL_MS: &str = "300000";
 const PROMPT_TIMEOUT_MS: &str = "15000";
 
@@ -290,14 +301,27 @@ impl<C: Cli> Herdr<C> {
         Ok(false)
     }
 
-    async fn report(&self, kind: &str, id: &str, line: Option<&str>) -> Outcome<()> {
-        let token = line.map(|line| format!("{TOKEN}={line}"));
-        let mut args = vec![kind, "report-metadata", id, "--source", "fil"];
-        match &token {
-            Some(token) => args.extend(["--token", token, "--ttl-ms", TOKEN_TTL_MS]),
-            None => args.extend(["--clear-token", TOKEN]),
+    /// Replaces the text of side bar tokens, and removes those without any.
+    async fn report(
+        &self,
+        kind: &str,
+        id: &str,
+        tokens: &[(String, Option<String>)],
+    ) -> Outcome<()> {
+        for tokens in tokens.chunks(TOKENS_PER_REPORT) {
+            let mut args: Vec<_> = [kind, "report-metadata", id, "--source", "fil"]
+                .map(ToOwned::to_owned)
+                .to_vec();
+            for (name, text) in tokens {
+                match text {
+                    Some(text) => args.extend(["--token".to_owned(), format!("{name}={text}")]),
+                    None => args.extend(["--clear-token".to_owned(), name.clone()]),
+                }
+            }
+            args.extend(["--ttl-ms", TOKEN_TTL_MS].map(ToOwned::to_owned));
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            self.run(&args).await.map_err(translate)?;
         }
-        self.run(&args).await.map_err(translate)?;
         Ok(())
     }
 
@@ -543,13 +567,36 @@ impl<C: Cli> Backend for Herdr<C> {
             .iter()
             .find(|agent| agent.runs(&glance.session))
             .ok_or(BackendError::Failed)?;
-        self.report("pane", &agent.pane_id, glance.line.as_deref())
-            .await?;
-        if let Some((topic, line)) = &glance.topic
+        let listed = &glance.pull_requests;
+        let mut tokens = Vec::new();
+        for (at, name) in ITEM_TOKENS.iter().enumerate() {
+            tokens.extend(STATES.map(|(health, suffix)| {
+                let item = listed.get(at).filter(|item| item.health == health);
+                let text = item.map(|item| format!("{DOT} {}", item.text));
+                (format!("{name}{suffix}"), text)
+            }));
+        }
+        self.report("pane", &agent.pane_id, &tokens).await?;
+        if let Some((topic, summary)) = &glance.topic
             && let Some(workspace) = self.workspace_of(topic).await?
         {
-            self.report("workspace", &workspace, line.as_deref())
-                .await?;
+            let open = summary.map(|summary| match summary.open {
+                1 => "1 PR".to_owned(),
+                many => format!("{many} PRs"),
+            });
+            let some = |count: usize| (count > 0).then(|| format!("{DOT} {count}"));
+            let tokens = [
+                (TOKEN.to_owned(), open),
+                (
+                    format!("{TOKEN}_failing"),
+                    summary.and_then(|summary| some(summary.failing)),
+                ),
+                (
+                    format!("{TOKEN}_waiting"),
+                    summary.and_then(|summary| some(summary.waiting)),
+                ),
+            ];
+            self.report("workspace", &workspace, &tokens).await?;
         }
         Ok(())
     }
@@ -570,6 +617,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::backend::{Item, Summary};
 
     const ID: &str = "dce8015c-c9ca-446a-a023-68e50b4eadbb";
     const NAME: &str = "fil-dce8015cc9ca446aa02368e50b4e";
@@ -817,31 +865,68 @@ mod tests {
         assert_eq!(*calls.lock().unwrap(), ["agent list"]);
     }
 
+    /// The names and texts a call sets, in order. It clears the others.
+    fn set_by(call: &str) -> Vec<&str> {
+        call.split(" --")
+            .filter_map(|arg| arg.strip_prefix("token "))
+            .collect()
+    }
+
     #[tokio::test]
-    async fn shows_a_line_beside_the_session_and_clears_the_one_of_its_topic() {
+    async fn shows_each_pull_request_under_the_name_of_its_state() {
         let (herdr, calls) = herdr(vec![
             ("agent list", Ok(agent("idle", None, Some(ID)))),
             ("workspace list", Ok(workspaces(&["SBOM"]))),
         ]);
+        let item = |text: &str, health| Item {
+            text: text.to_owned(),
+            health,
+        };
 
         herdr
             .glance(Glance {
                 session: ID.to_owned(),
-                line: Some("#1 ✓".to_owned()),
-                topic: Some(("SBOM".to_owned(), None)),
+                pull_requests: vec![
+                    item("api#1", Health::Failing),
+                    item("web#2", Health::Unknown),
+                ],
+                topic: Some((
+                    "SBOM".to_owned(),
+                    Some(Summary {
+                        open: 3,
+                        failing: 1,
+                        waiting: 0,
+                    }),
+                )),
             })
             .await
             .unwrap();
 
-        assert_eq!(
-            *calls.lock().unwrap(),
-            [
-                "agent list",
-                "pane report-metadata p1 --source fil --token prs=#1 ✓ --ttl-ms 300000",
-                "workspace list",
-                "workspace report-metadata w-SBOM --source fil --clear-token prs",
-            ]
-        );
+        let calls = calls.lock().unwrap();
+        assert!(calls[1].starts_with("pane report-metadata p1 "));
+        assert_eq!(set_by(&calls[1]), ["pr1_failing=• api#1", "pr2=• web#2"]);
+        assert!(calls[4].starts_with("workspace report-metadata w-SBOM "));
+        assert_eq!(set_by(&calls[4]), ["prs=3 PRs", "prs_failing=• 1"]);
+    }
+
+    #[tokio::test]
+    async fn clears_what_no_longer_is() {
+        let (herdr, calls) = herdr(vec![("agent list", Ok(agent("idle", None, Some(ID))))]);
+
+        herdr
+            .glance(Glance {
+                session: ID.to_owned(),
+                pull_requests: Vec::new(),
+                topic: None,
+            })
+            .await
+            .unwrap();
+
+        let calls = calls.lock().unwrap();
+        let cleared = calls[1..]
+            .iter()
+            .map(|call| call.matches("--clear-token ").count());
+        assert_eq!(cleared.collect::<Vec<_>>(), [TOKENS_PER_REPORT, 4]);
     }
 
     async fn told(screens: &[&str]) -> (Outcome<Told>, Vec<String>) {
