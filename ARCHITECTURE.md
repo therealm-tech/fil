@@ -193,8 +193,9 @@ be read has an unknown state: the topic is shown all the same.
   whose format is internal, and ignores the labels of a terminal it has placed.
 - **A label names the session of a herdr-core terminal.** herdr-core does not know it. `HerdrCore`
   writes it on the sessions it opens, and the `SessionStart` hook on the others, and again when the
-  user clears or resumes a conversation. In the middle of a turn the hook is that of another agent,
-  which a command of the first one runs, so it is ignored.
+  user clears or resumes a conversation. Claude Code runs that hook, and fil-pi does for Pi. In the
+  middle of a turn the hook is that of another agent, which a command of the first one runs, so it is
+  ignored.
 - **The state of a herdr-core session is what its agent reports.** Claude Code and Pi report it to
   their terminal. An agent that left its shell behind reports nothing, so its session is closed.
 - **fil attaches to a herdr-core terminal to read its input box.** The text herdr-core gives has no
@@ -229,8 +230,8 @@ be read has an unknown state: the topic is shown all the same.
 - No client of herdr-core shows pull requests beside a session: `HerdrCore` shows none.
 - Under the Herdr app, a session that joins a topic is not moved, and a space has the name of a
   directory.
-- `HerdrCore` sees neither the sessions of the other machines of a herdr-core, nor a Pi session that
-  fil did not open.
+- `HerdrCore` does not see the sessions of the other machines of a herdr-core. It sees a Pi session
+  that fil did not open only when the fil-pi extension runs the hook.
 - Pi looks a conversation up in the directory of the session, and starts an empty one under the same id
   when it is not there.
 - A session open outside the backend, such as in another terminal, reads as closed.

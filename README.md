@@ -396,8 +396,8 @@ herdr-core sets `HC_TERMINAL_ID`, which tells fil the terminal an agent runs in:
 - Pull requests are not shown beside the sessions: ask the agent for those of the topic.
 - The Herdr app keeps its own arrangement: a session that joins a topic stays where it is on screen,
   and the space of a topic is named after a directory.
-- A Pi session is seen only when fil opened it. From one you opened yourself, ask for a Pi session by
-  name: `session_start` opens Claude Code otherwise.
+- A Pi session you open yourself is seen only with the
+  [fil-pi](https://github.com/therealm-tech/fil-pi) extension, set to the `herdr-core` backend.
 
 ## Contributing
 
