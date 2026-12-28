@@ -7,8 +7,11 @@ use std::process::Stdio;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::process::Command;
+use tokio::sync::Mutex;
 
-use super::{Backend, BackendError, Launch, Opened, Outcome, Placed, SessionState, Start};
+use super::{
+    Backend, BackendError, Launch, OpenSession, Opened, Outcome, Placed, SessionState, Start,
+};
 
 const START_TIMEOUT_MS: &str = "60000";
 const PROMPT_TIMEOUT_MS: &str = "15000";
@@ -81,11 +84,27 @@ struct Agent {
     tab_id: String,
     workspace_id: String,
     focused: bool,
+    cwd: String,
+    #[serde(rename = "terminal_title_stripped")]
+    title: Option<String>,
+    #[serde(rename = "agent")]
+    kind: Option<String>,
     #[serde(rename = "agent_status")]
     status: String,
     name: Option<String>,
     #[serde(rename = "agent_session")]
     session: Option<AgentSession>,
+}
+
+#[derive(Deserialize)]
+struct Tabs {
+    tabs: Vec<Tab>,
+}
+
+#[derive(Deserialize)]
+struct Tab {
+    tab_id: String,
+    label: String,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +140,12 @@ fn agent_name(session: &str) -> String {
     name
 }
 
+/// herdr numbers a tab nobody named, and Claude Code goes by its own name until its first task.
+#[allow(clippy::ptr_arg)] // `Option<String>::filter` hands a `&String` over.
+fn says_something(title: &String) -> bool {
+    !title.chars().all(|c| c.is_ascii_digit()) && title != "Claude Code"
+}
+
 /// herdr reads an argument starting with a dash as an option.
 fn label(text: &str) -> &str {
     text.trim_start_matches(['-', ' '])
@@ -128,15 +153,25 @@ fn label(text: &str) -> &str {
 
 pub struct Herdr<C> {
     cli: C,
+    /// Held from looking a workspace up to creating it: an agent assigns several sessions at once,
+    /// and each would create the workspace of a new topic.
+    grouping: Mutex<()>,
 }
 
 impl Herdr<Process> {
     pub fn new() -> Self {
-        Self { cli: Process }
+        Self::with(Process)
     }
 }
 
 impl<C: Cli> Herdr<C> {
+    fn with(cli: C) -> Self {
+        Self {
+            cli,
+            grouping: Mutex::new(()),
+        }
+    }
+
     async fn run(&self, args: &[&str]) -> Result<Value, Refusal> {
         let command = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
         let result = self
@@ -184,6 +219,7 @@ impl<C: Cli> Herdr<C> {
     async fn new_pane(&self, launch: &Launch) -> Outcome<String> {
         let title = label(&launch.title);
         let group = label(launch.topic.as_deref().unwrap_or(&launch.title));
+        let _grouping = self.grouping.lock().await;
         let workspace = match &launch.topic {
             Some(topic) => self.workspace_of(topic).await?,
             None => None,
@@ -267,6 +303,30 @@ impl<C: Cli> Backend for Herdr<C> {
             .collect())
     }
 
+    async fn sessions(&self) -> Outcome<Vec<OpenSession>> {
+        let (agents, tabs) = tokio::join!(self.agents(), self.run(&["tab", "list"]));
+        let tabs = read::<Tabs>(tabs.map_err(translate)?)?.tabs;
+        Ok(agents?
+            .into_iter()
+            .filter(|agent| agent.kind.as_deref() == Some("claude"))
+            .filter_map(|agent| {
+                let state = agent.state();
+                let label = tabs
+                    .iter()
+                    .find(|tab| tab.tab_id == agent.tab_id)
+                    .map(|tab| tab.label.clone());
+                Some(OpenSession {
+                    id: agent.session?.value,
+                    title: label
+                        .filter(says_something)
+                        .or(agent.title.filter(says_something)),
+                    directory: agent.cwd,
+                    state,
+                })
+            })
+            .collect())
+    }
+
     async fn open(&self, launch: Launch) -> Outcome<Opened> {
         let pane = self.new_pane(&launch).await?;
         let name = agent_name(&launch.session);
@@ -304,6 +364,7 @@ impl<C: Cli> Backend for Herdr<C> {
     }
 
     async fn place(&self, session: String, topic: String, title: String) -> Outcome<Placed> {
+        let _grouping = self.grouping.lock().await;
         let agents = self.agents().await?;
         let Some(agent) = agents.iter().find(|agent| agent.runs(&session)) else {
             return Ok(Placed::NotDisplayed);
@@ -419,7 +480,7 @@ mod tests {
                 .map_or(Ok(Value::Null), |(_, answer)| answer.clone());
             Box::pin(async { answer })
         });
-        (Herdr { cli }, calls)
+        (Herdr::with(cli), calls)
     }
 
     fn launch() -> Launch {
@@ -451,6 +512,9 @@ mod tests {
             "tab_id": "t1",
             "workspace_id": "w-Docs",
             "focused": status == "working",
+            "cwd": "/work",
+            "terminal_title_stripped": "Fix the CI",
+            "agent": "claude",
             "agent_status": status,
             "name": name,
             "agent_session": session.map(|value| json!({"value": value})),
@@ -564,6 +628,31 @@ mod tests {
             let states = herdr.states(vec![ID.to_owned()]).await.unwrap();
 
             assert_eq!(states[ID], expected, "{status} {name:?} {session:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn lists_open_sessions_by_the_title_the_user_reads() {
+        let cases = [("shared CI", "shared CI"), ("3", "Fix the CI")];
+        for (label, expected) in cases {
+            let tabs = json!({"tabs": [{"tab_id": "t1", "label": label}]});
+            let (herdr, _) = herdr(vec![
+                ("agent list", Ok(agent("idle", None, Some(ID)))),
+                ("tab list", Ok(tabs)),
+            ]);
+
+            let sessions = herdr.sessions().await.unwrap();
+
+            assert_eq!(
+                sessions,
+                [OpenSession {
+                    id: ID.to_owned(),
+                    title: Some(expected.to_owned()),
+                    directory: "/work".to_owned(),
+                    state: SessionState::Waiting,
+                }],
+                "{label}"
+            );
         }
     }
 

@@ -96,6 +96,7 @@ Each variable has a flag of the same purpose, listed by `fil --help`.
 Ask the agent, in a new session:
 
 - "Create a topic for the SBOM rollout, and put this session in it."
+- "Group my open sessions on the SBOM rollout in that topic."
 - "Which topics do I have?"
 - "Open a session in `~/src/api` to discuss its SBOM."
 - "Where are the pull requests of this topic?"
