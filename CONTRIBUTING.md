@@ -73,6 +73,7 @@ the same hooks. `sqlfluff fix` and `cargo fmt` fix most formatting findings.
 | [`quality.yaml`](.github/workflows/quality.yaml) | hooks and tests | `task lint`, `task test` |
 | [`build.yaml`](.github/workflows/build.yaml) | Windows binary, on `main` and `v*` tags only | `task build`, on Windows |
 | [`security.yaml`](.github/workflows/security.yaml) | known vulnerabilities and secrets | `trivy fs --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .` |
+| [`renovate.yaml`](.github/workflows/renovate.yaml) | daily dependency pull requests, with the `RENOVATE_TOKEN` secret | — |
 | [`coverage.yaml`](.github/workflows/coverage.yaml) | coverage report, not required | `task coverage` |
 | [`scorecard.yaml`](.github/workflows/scorecard.yaml) | OpenSSF Scorecard grade, on `main` only | — |
 
