@@ -10,6 +10,7 @@ repos:
       - path: commit-conventions
       - path: config-conventions
       - path: contributing-conventions
+      - path: dependency-update-conventions
       - path: diagram-conventions
       - path: documentation-conventions
       - path: github-actions-conventions
@@ -25,6 +26,7 @@ repos:
       - path: readme-conventions
       - path: release-script-conventions
       - path: release-supply-chain-conventions
+      - path: renovate-setup-conventions
       - path: rust-build-conventions
       - path: rust-conventions
       - path: security-policy-conventions
