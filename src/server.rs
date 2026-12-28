@@ -3,9 +3,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
-use rmcp::{Json, ServerHandler, tool, tool_handler, tool_router};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, ErrorData, Implementation, ServerCapabilities,
+    ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{Json, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +20,7 @@ use crate::backend::{
     AgentKind, Backend, BackendError, Launch, OpenSession, Opened, Placed, SessionState, Start,
     Told,
 };
+use crate::caller::Caller;
 use crate::forge::{Checks, Forge, PullRequestState, Review};
 use crate::glance::Watch;
 use crate::pull_request::{InvalidUrl, PullRequestUrl};
@@ -406,12 +412,6 @@ fn known(topics: &[String]) -> String {
     }
 }
 
-/// The session on the other end of the connection.
-pub struct Caller {
-    pub session: Option<String>,
-    pub directory: String,
-}
-
 pub struct TopicServer<B, F> {
     store: Store,
     backend: Arc<B>,
@@ -680,11 +680,12 @@ fn refused(refusal: Refusal) -> String {
 impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     /// What keeps the pull requests of this session in the user's sight, if it says which one it is.
     pub fn watch(&self) -> Option<Watch<B, F>> {
+        self.caller.session()?;
         Some(Watch {
             store: self.store.clone(),
             backend: Arc::clone(&self.backend),
             forge: Arc::clone(&self.forge),
-            session: self.caller.session.clone()?,
+            caller: Arc::clone(&self.caller),
         })
     }
 
@@ -756,7 +757,8 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         {
             return Err(Refusal::OtherScope(url.to_string()));
         }
-        let session = params.session.as_ref().or(self.caller.session.as_ref());
+        let session = params.session.clone().or(self.caller.session());
+        let session = session.as_ref();
         let of_session = match session {
             Some(id) => self.store.topic_of(id).await?,
             None => None,
@@ -994,11 +996,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         if message.is_empty() {
             return Err(Refusal::EmptyMessage);
         }
-        let caller = self
-            .caller
-            .session
-            .as_ref()
-            .ok_or(Refusal::AnonymousCaller)?;
+        let caller = &self.caller.session().ok_or(Refusal::AnonymousCaller)?;
         let open = self.open_sessions().await?.sessions;
         let recipients = self.recipients(&params, &open).await?;
         let sender = open.iter().find(|session| session.current);
@@ -1054,7 +1052,8 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                 }
             }
         }
-        recipients.retain(|(id, _)| self.caller.session.as_ref() != Some(id));
+        let caller = self.caller.session();
+        recipients.retain(|(id, _)| caller.as_ref() != Some(id));
         if recipients.is_empty() {
             return Err(Refusal::NobodyToTell);
         }
@@ -1075,7 +1074,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 
     fn is_caller(&self, session: &Session) -> bool {
-        self.caller.session.as_ref() == Some(&session.id)
+        self.caller.session().as_ref() == Some(&session.id)
     }
 
     /// The state of every one of `sessions`, or a refusal when the backend cannot tell.
@@ -1111,7 +1110,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                 continue;
             }
             sessions.push(SessionEntry {
-                current: self.caller.session.as_ref() == Some(&open.id),
+                current: self.caller.session().as_ref() == Some(&open.id),
                 id: open.id,
                 title: known.map(|known| known.title).or(open.title),
                 directory: open.directory,
@@ -1145,11 +1144,11 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             .title
             .map(|title| title.trim().to_owned())
             .filter(|title| !title.is_empty());
-        let caller = self.caller.session.as_deref();
+        let caller = self.caller.session();
         let id = params
             .session
             .as_deref()
-            .or(caller)
+            .or(caller.as_deref())
             .ok_or(Refusal::AnonymousCaller)?;
 
         let known = match self.store.session(id).await? {
@@ -1165,7 +1164,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                 title: title.unwrap_or(known.title),
                 ..known
             },
-            None if Some(id) == caller => Session {
+            None if Some(id) == caller.as_deref() => Session {
                 id: id.to_owned(),
                 topic_id: topic.id,
                 title: title.ok_or(Refusal::NoTitle)?,
@@ -1232,8 +1231,8 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 
     async fn current(&self) -> Result<Option<Topic>, Refusal> {
-        match &self.caller.session {
-            Some(session) => Ok(self.store.topic_of(session).await?),
+        match self.caller.session() {
+            Some(session) => Ok(self.store.topic_of(&session).await?),
             None => Ok(None),
         }
     }
@@ -1331,12 +1330,21 @@ impl<B: Backend + 'static, F: Forge + 'static> ServerHandler for TopicServer<B, 
             .with_server_info(Implementation::new("fil", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        self.caller.follow(&*self.backend).await;
+        let call = ToolCallContext::new(self, request, context);
+        Self::tool_router().call(call).await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use rmcp::ServiceExt;
-    use rmcp::model::CallToolRequestParams;
     use sqlx::SqlitePool;
     use tokio::sync::mpsc;
 
@@ -1353,10 +1361,7 @@ mod tests {
         session: &str,
         backend: B,
     ) -> TopicServer<B, MockForge> {
-        let caller = Caller {
-            session: Some(session.to_owned()),
-            directory: format!("/work/{session}"),
-        };
+        let caller = Caller::new(Some(session.to_owned()), format!("/work/{session}"));
         TopicServer::new(
             pool.clone().into(),
             backend,
@@ -1450,10 +1455,7 @@ mod tests {
     }
 
     fn with_forge(pool: &SqlitePool, forge: MockForge) -> TopicServer<Detached, MockForge> {
-        let caller = Caller {
-            session: Some("s1".to_owned()),
-            directory: "/work/s1".to_owned(),
-        };
+        let caller = Caller::new(Some("s1".to_owned()), "/work/s1".to_owned());
         TopicServer::new(
             pool.clone().into(),
             Detached,
@@ -1614,10 +1616,7 @@ mod tests {
         directory: &str,
         backend: B,
     ) -> TopicServer<B, MockForge> {
-        let caller = Caller {
-            session: Some(session.to_owned()),
-            directory: directory.to_owned(),
-        };
+        let caller = Caller::new(Some(session.to_owned()), directory.to_owned());
         let rules = ["work=/work", "home=/home"].map(|rule| rule.parse().unwrap());
         TopicServer::new(
             pool.clone().into(),
@@ -2034,10 +2033,7 @@ mod tests {
     #[sqlx::test]
     async fn refuses_to_assign_a_caller_without_a_session_id(pool: SqlitePool) {
         topic(&pool, "SBOM").await;
-        let caller = Caller {
-            session: None,
-            directory: "/work".to_owned(),
-        };
+        let caller = Caller::new(None, "/work".to_owned());
 
         let result = TopicServer::new(
             pool.into(),

@@ -116,6 +116,7 @@ Each variable has a flag of the same purpose, listed by `fil --help`.
 | `FIL_LOG_FILTER` | no | `info` | `tracing` filter directive |
 | `FIL_LOG_FORMAT` | no | `text` | `text` or `json`, written to stderr |
 | `CLAUDE_CODE_SESSION_ID` | no | — | Session the calling agent runs in; Claude Code sets it |
+| `HERDR_PANE_ID` | no | — | herdr pane the calling agent runs in; herdr sets it |
 
 #### Scopes
 

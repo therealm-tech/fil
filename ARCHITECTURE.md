@@ -136,7 +136,9 @@ be read has an unknown state: the topic is shown all the same.
 - **SQLite rather than a file per topic.** Several servers write at the same time, one per open
   session, and SQLite serialises them without a daemon.
 - **The session id comes from the environment.** Claude Code sets `CLAUDE_CODE_SESSION_ID` for the
-  servers it starts, so the agent never has to know or give its own id.
+  servers it starts, so the agent never has to know or give its own id. The variable goes stale when
+  the user resumes another conversation or clears this one, since the server keeps running. So the
+  server asks the backend which session it serves before each call, and every ten seconds.
 
 - **fil closes a pane, not a tab.** The user may have split the tab of a session to run something
   beside it, which closing the tab would kill.
@@ -201,5 +203,5 @@ be read has an unknown state: the topic is shown all the same.
 - An agent that does not set `CLAUDE_CODE_SESSION_ID` can read topics, but cannot assign its own
   session.
 - A sub-agent shares its parent's server and id: what it does counts as its parent's.
-- The id is read when the server starts. A client that changed session under a running server would
-  still be seen as the first one.
+- Without a backend, or outside it, a server serves the session its agent started with, even after
+  the user resumes another conversation in it.

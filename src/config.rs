@@ -62,6 +62,10 @@ pub struct McpArgs {
     #[arg(long, env = "CLAUDE_CODE_SESSION_ID")]
     pub session_id: Option<String>,
 
+    /// herdr pane the calling agent runs in, which herdr sets by itself
+    #[arg(long, env = "HERDR_PANE_ID")]
+    pub herdr_pane: Option<String>,
+
     /// Directories whose topics are kept apart from the others, as `name=directory`
     ///
     /// Repeat the flag, or separate them with commas. A name may have several directories.

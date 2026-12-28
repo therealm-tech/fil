@@ -277,14 +277,19 @@ fn label(text: &str) -> &str {
 
 pub struct Herdr<C> {
     cli: C,
+    pane: Option<String>,
     /// Held from looking a workspace up to creating it: an agent assigns several sessions at once,
     /// and each would create the workspace of a new topic.
     grouping: Mutex<()>,
 }
 
 impl Herdr<Process> {
-    pub fn new() -> Self {
-        Self::with(Process)
+    /// `pane` is the one this process runs in.
+    pub fn new(pane: Option<String>) -> Self {
+        Self {
+            pane,
+            ..Self::with(Process)
+        }
     }
 }
 
@@ -292,6 +297,7 @@ impl<C: Cli> Herdr<C> {
     fn with(cli: C) -> Self {
         Self {
             cli,
+            pane: None,
             grouping: Mutex::new(()),
         }
     }
@@ -510,6 +516,16 @@ fn translate(refusal: Refusal) -> BackendError {
 }
 
 impl<C: Cli> Backend for Herdr<C> {
+    async fn current(&self) -> Outcome<Option<String>> {
+        let Some(pane) = &self.pane else {
+            return Ok(None);
+        };
+        // herdr still answers to the first id of a pane that moved.
+        let mut found = self.run(&["pane", "get", pane]).await.map_err(translate)?;
+        let session: Option<AgentSession> = read(found["pane"]["agent_session"].take())?;
+        Ok(session.and_then(|session| session.id().map(ToOwned::to_owned)))
+    }
+
     async fn states(&self, sessions: Vec<String>) -> Outcome<HashMap<String, SessionState>> {
         if sessions.is_empty() {
             return Ok(HashMap::new());
@@ -1453,5 +1469,36 @@ mod tests {
 
         assert_eq!(named, Ok(false));
         assert_eq!(calls.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_current_session_is_the_one_in_the_pane_of_the_server() {
+        let cases = [
+            (json!({"kind": "id", "value": ID}), Some(ID.to_owned())),
+            (Value::Null, None),
+        ];
+        for (session, expected) in cases {
+            let answer = json!({"pane": {"agent_session": session}});
+            let (herdr, calls) = herdr(vec![("pane get", Ok(answer))]);
+            let herdr = Herdr {
+                pane: Some("p1".to_owned()),
+                ..herdr
+            };
+
+            let current = herdr.current().await;
+
+            assert_eq!(current, Ok(expected));
+            assert_eq!(*calls.lock().unwrap(), ["pane get p1"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn no_session_is_current_outside_herdr() {
+        let (herdr, calls) = herdr(vec![]);
+
+        let current = herdr.current().await;
+
+        assert_eq!(current, Ok(None));
+        assert_eq!(calls.lock().unwrap().len(), 0);
     }
 }

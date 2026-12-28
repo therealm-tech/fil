@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::backend::{Backend, BackendError, Glance, Group, Health, Item, Summary};
+use crate::caller::Caller;
 use crate::forge::{Checks, Forge, PullRequest, PullRequestState, Review};
 use crate::pull_request::PullRequestUrl;
 use crate::store::{Opened, Store, StoreError};
@@ -111,7 +112,7 @@ pub struct Watch<B, F> {
     pub store: Store,
     pub backend: Arc<B>,
     pub forge: Arc<F>,
-    pub session: String,
+    pub caller: Arc<Caller>,
 }
 
 fn urls(opened: &[Opened]) -> Vec<PullRequestUrl> {
@@ -129,15 +130,26 @@ impl<B: Backend, F: Forge> Watch<B, F> {
         let mut read_at = None::<Instant>;
         let mut waiting = None;
         let mut named = false;
+        let mut followed = None;
         loop {
-            if !named {
-                named = self.name().await;
+            self.caller.follow(&*self.backend).await;
+            let Some(session) = self.caller.session() else {
+                return;
+            };
+            if followed.as_ref() != Some(&session) {
+                named = false;
+                read_at = None;
+                waiting = None;
+                followed = Some(session.clone());
             }
-            match self.shown().await {
+            if !named {
+                named = self.name(&session).await;
+            }
+            match self.shown(&session).await {
                 Ok(shown) => {
                     let due = read_at.is_none_or(|at| at.elapsed() >= REFRESH);
                     if due || shown != last {
-                        waiting = Some(self.read(&shown, &mut merged).await);
+                        waiting = Some(self.read(&session, &shown, &mut merged).await);
                         last = shown;
                         read_at = Some(Instant::now());
                     }
@@ -158,8 +170,8 @@ impl<B: Backend, F: Forge> Watch<B, F> {
 
     /// Whether the session has a name. It may take a few turns: the agent finds its own from what the
     /// user asks.
-    async fn name(&self) -> bool {
-        let title = match self.store.session(&self.session).await {
+    async fn name(&self, session: &str) -> bool {
+        let title = match self.store.session(session).await {
             Ok(session) => session.map(|session| session.title),
             Err(error) => {
                 tracing::debug!(%error, "title not read");
@@ -167,7 +179,7 @@ impl<B: Backend, F: Forge> Watch<B, F> {
             }
         };
         self.backend
-            .name(self.session.clone(), title)
+            .name(session.to_owned(), title)
             .await
             .unwrap_or_else(|error| {
                 tracing::debug!(%error, "session not named");
@@ -175,21 +187,24 @@ impl<B: Backend, F: Forge> Watch<B, F> {
             })
     }
 
-    async fn shown(&self) -> Result<Shown, StoreError> {
-        let session = urls(&self.store.pull_requests_of_session(&self.session).await?);
-        let topic = match self.store.topic_of(&self.session).await? {
+    async fn shown(&self, session: &str) -> Result<Shown, StoreError> {
+        let own = urls(&self.store.pull_requests_of_session(session).await?);
+        let topic = match self.store.topic_of(session).await? {
             Some(topic) => {
                 let opened = self.store.pull_requests(&topic).await?;
                 Some((topic.group(), urls(&opened)))
             }
             None => None,
         };
-        Ok(Shown { session, topic })
+        Ok(Shown {
+            session: own,
+            topic,
+        })
     }
 
     /// `merged` keeps what no longer changes, so that a long-lived topic does not ask for all its
     /// past each time.
-    async fn read(&self, shown: &Shown, merged: &mut Read) -> Glance {
+    async fn read(&self, session: &str, shown: &Shown, merged: &mut Read) -> Glance {
         let of_topic_urls = shown.topic.iter().flat_map(|(_, urls)| urls);
         let wanted: HashSet<_> = shown.session.iter().chain(of_topic_urls).collect();
         let wanted: Vec<_> = wanted
@@ -209,7 +224,7 @@ impl<B: Backend, F: Forge> Watch<B, F> {
         }
         read.extend(merged.clone());
         Glance {
-            session: self.session.clone(),
+            session: session.to_owned(),
             pull_requests: of_session(&shown.session, &read),
             topic: shown
                 .topic
@@ -256,6 +271,10 @@ mod tests {
         let urls: Vec<_> = (1..=read.len()).map(url).collect();
         let read = urls.iter().cloned().zip(read).collect();
         (of_session(&urls, &read), of_topic(&urls, &read))
+    }
+
+    fn caller(session: &str) -> Arc<Caller> {
+        Arc::new(Caller::new(Some(session.to_owned()), "/".to_owned()))
     }
 
     fn item(text: &str, health: Health) -> Item {
@@ -372,6 +391,10 @@ mod tests {
         });
         let (sender, mut glances) = mpsc::unbounded_channel();
         let mut backend = MockBackend::new();
+        // The conversation the user resumed, in an agent that started with another.
+        backend
+            .expect_current()
+            .returning(|| Box::pin(async { Ok(Some("s1".to_owned())) }));
         backend
             .expect_name()
             .returning(|_, _| Box::pin(async { Ok(true) }));
@@ -383,7 +406,7 @@ mod tests {
             store,
             backend: Arc::new(backend),
             forge: Arc::new(forge),
-            session: "s1".to_owned(),
+            caller: caller("started"),
         };
 
         tokio::spawn(watch.run());
@@ -432,10 +455,10 @@ mod tests {
             store,
             backend: Arc::new(backend),
             forge: Arc::new(MockForge::new()),
-            session: "s1".to_owned(),
+            caller: caller("s1"),
         };
 
-        let named = watch.name().await;
+        let named = watch.name("s1").await;
 
         assert!(named);
     }
@@ -446,7 +469,7 @@ mod tests {
             store: Store::from(pool),
             backend: Arc::new(Detached),
             forge: Arc::new(MockForge::new()),
-            session: "s1".to_owned(),
+            caller: caller("s1"),
         };
 
         let stopped = tokio::time::timeout(Duration::from_secs(5), watch.run()).await;
