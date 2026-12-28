@@ -12,6 +12,7 @@ use crate::backend::{
     Backend, BackendError, Launch, OpenSession, Opened, Placed, SessionState, Start,
 };
 use crate::forge::{Checks, Forge, PullRequestState, Review};
+use crate::glance::Watch;
 use crate::pull_request::{InvalidUrl, PullRequestUrl};
 use crate::scope::Scopes;
 use crate::store::{Session, Store, StoreError, Topic};
@@ -537,6 +538,16 @@ fn refused(refusal: Refusal) -> String {
 }
 
 impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
+    /// What keeps the pull requests of this session in the user's sight, if it says which one it is.
+    pub fn watch(&self) -> Option<Watch<B, F>> {
+        Some(Watch {
+            store: self.store.clone(),
+            backend: Arc::clone(&self.backend),
+            forge: Arc::clone(&self.forge),
+            session: self.caller.session.clone()?,
+        })
+    }
+
     /// Brings into the scope of this session the topics made before the user set scopes up, when
     /// all their sessions belong there.
     pub async fn adopt(&self) -> Result<(), StoreError> {

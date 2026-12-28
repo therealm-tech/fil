@@ -54,6 +54,17 @@ impl PullRequestUrl {
         &self.0
     }
 
+    /// What people call it within its project: `#4`, or `!4` on GitLab.
+    pub fn short(&self) -> String {
+        let number = self.0.rsplit('/').next().unwrap_or_default();
+        let sign = if self.merge_request().is_some() {
+            '!'
+        } else {
+            '#'
+        };
+        format!("{sign}{number}")
+    }
+
     pub fn is_on_github(&self) -> bool {
         self.0.starts_with("https://github.com/")
     }
@@ -129,6 +140,10 @@ mod tests {
             })
         );
         assert_eq!(pull_request, None);
+        assert_eq!(
+            (gitlab.short(), github.short()),
+            ("!12".to_owned(), "#4".to_owned())
+        );
     }
 
     #[test]

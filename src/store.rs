@@ -209,6 +209,16 @@ impl Store {
         .await?)
     }
 
+    /// What a session opened or took on, whatever the topic it is in.
+    pub async fn pull_requests_of_session(&self, session: &str) -> Result<Vec<Opened>, StoreError> {
+        Ok(sqlx::query_as(
+            "SELECT url, session_id FROM pull_requests WHERE session_id = ? ORDER BY id",
+        )
+        .bind(session)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// The topic a pull request is in.
     pub async fn topic_of_pull_request(
         &self,

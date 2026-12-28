@@ -10,10 +10,14 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use super::{
-    Backend, BackendError, Launch, OpenSession, Opened, Outcome, Placed, SessionState, Start,
+    Backend, BackendError, Glance, Launch, OpenSession, Opened, Outcome, Placed, SessionState,
+    Start,
 };
 
 const START_TIMEOUT_MS: &str = "60000";
+/// The name the side bar rows of the user refer to, as `$prs`.
+const TOKEN: &str = "prs";
+const TOKEN_TTL_MS: &str = "300000";
 const PROMPT_TIMEOUT_MS: &str = "15000";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -60,6 +64,10 @@ impl Cli for Process {
 }
 
 fn parse(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<Value, Refusal> {
+    // Some commands have nothing to say when they succeed.
+    if success && stdout.trim_ascii().is_empty() {
+        return Ok(Value::Null);
+    }
     let printed = if success { stdout } else { stderr };
     match serde_json::from_slice::<Answer>(printed) {
         Ok(Answer {
@@ -213,6 +221,17 @@ impl<C: Cli> Herdr<C> {
             .find(|workspace| workspace["label"] == label(topic))
             .and_then(|workspace| workspace["workspace_id"].as_str())
             .map(ToOwned::to_owned))
+    }
+
+    async fn report(&self, kind: &str, id: &str, line: Option<&str>) -> Outcome<()> {
+        let token = line.map(|line| format!("{TOKEN}={line}"));
+        let mut args = vec![kind, "report-metadata", id, "--source", "fil"];
+        match &token {
+            Some(token) => args.extend(["--token", token, "--ttl-ms", TOKEN_TTL_MS]),
+            None => args.extend(["--clear-token", TOKEN]),
+        }
+        self.run(&args).await.map_err(translate)?;
+        Ok(())
     }
 
     /// The pane of a new tab in the workspace of the topic, or of a session without one.
@@ -442,6 +461,23 @@ impl<C: Cli> Backend for Herdr<C> {
         ])
         .await
         .map_err(translate)?;
+        Ok(())
+    }
+
+    async fn glance(&self, glance: Glance) -> Outcome<()> {
+        let agents = self.agents().await?;
+        let agent = agents
+            .iter()
+            .find(|agent| agent.runs(&glance.session))
+            .ok_or(BackendError::Failed)?;
+        self.report("pane", &agent.pane_id, glance.line.as_deref())
+            .await?;
+        if let Some((topic, line)) = &glance.topic
+            && let Some(workspace) = self.workspace_of(topic).await?
+        {
+            self.report("workspace", &workspace, line.as_deref())
+                .await?;
+        }
         Ok(())
     }
 
@@ -706,6 +742,40 @@ mod tests {
 
         assert_eq!(placed, Ok(Placed::NotDisplayed));
         assert_eq!(*calls.lock().unwrap(), ["agent list"]);
+    }
+
+    #[tokio::test]
+    async fn shows_a_line_beside_the_session_and_clears_the_one_of_its_topic() {
+        let (herdr, calls) = herdr(vec![
+            ("agent list", Ok(agent("idle", None, Some(ID)))),
+            ("workspace list", Ok(workspaces(&["SBOM"]))),
+        ]);
+
+        herdr
+            .glance(Glance {
+                session: ID.to_owned(),
+                line: Some("#1 ✓".to_owned()),
+                topic: Some(("SBOM".to_owned(), None)),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [
+                "agent list",
+                "pane report-metadata p1 --source fil --token prs=#1 ✓ --ttl-ms 300000",
+                "workspace list",
+                "workspace report-metadata w-SBOM --source fil --clear-token prs",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_silent_success_is_not_a_failure() {
+        let answer = parse(true, b"\n", b"");
+
+        assert_eq!(answer, Ok(Value::Null));
     }
 
     #[tokio::test]
