@@ -1,5 +1,8 @@
 /target/
 
+.claude/skills/
+.agents/skills/
+
 .env
 .env.*
 

@@ -2,6 +2,7 @@ min_version = "2026.12.3"
 
 [tools]
 "aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
+"github:groupbees/pollen" = "0.9.0"
 pre-commit = "4.7.0"
 "pypi:sqlfluff" = "4.6.1"
 # No Python code here: pre-commit builds its hook environments with it, and uv
