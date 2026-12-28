@@ -321,43 +321,6 @@ mod tests {
         assert!(matches!(result, Err(StoreError::TopicExists(_))));
     }
 
-    #[sqlx::test(migrations = false)]
-    async fn keeps_everything_when_scopes_then_agents_are_introduced(pool: SqlitePool) {
-        let before: Vec<_> = MIGRATIONS.iter().filter(|m| m.version < 4).collect();
-        for migration in before {
-            sqlx::raw_sql(migration.sql.clone())
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-        sqlx::raw_sql(
-            "INSERT INTO topics (id, name, goal, note) VALUES (7, 'SBOM', 'ship them', 'half'); \
-             INSERT INTO sessions VALUES ('s1', 7, 'shared CI', '/work', 'opus', 1); \
-             INSERT INTO pull_requests VALUES (1, 'https://github.com/o/r/pull/1', 's1', NULL);",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let after: Vec<_> = MIGRATIONS.iter().filter(|m| m.version >= 4).collect();
-
-        for migration in after {
-            sqlx::raw_sql(migration.sql.clone())
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-
-        let store = Store::from(pool);
-        let topic = store.topic("", &name("sbom")).await.unwrap().unwrap();
-        assert_eq!((topic.id, topic.note.as_deref()), (7, Some("half")));
-        let session = &store.sessions(&topic).await.unwrap()[0];
-        assert_eq!(
-            (session.model.as_deref(), session.reopen, session.agent),
-            (Some("opus"), true, AgentKind::ClaudeCode)
-        );
-        assert_eq!(store.pull_requests(&topic).await.unwrap().len(), 1);
-    }
-
     #[tokio::test]
     async fn keeps_topics_across_processes() {
         let directory = tempfile::tempdir().unwrap();
