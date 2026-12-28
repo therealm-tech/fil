@@ -72,11 +72,12 @@ the same hooks. `sqlfluff fix` and `cargo fmt` fix most formatting findings.
 | --- | --- | --- |
 | [`quality.yaml`](.github/workflows/quality.yaml) | hooks and tests | `task lint`, `task test` |
 | [`build.yaml`](.github/workflows/build.yaml) | Windows binary, on `main` and `v*` tags only | `task build`, on Windows |
-| [`security.yaml`](.github/workflows/security.yaml) | known vulnerabilities and secrets | `trivy fs --scanners vuln,secret .` |
+| [`security.yaml`](.github/workflows/security.yaml) | known vulnerabilities and secrets | `trivy fs --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .` |
 | [`coverage.yaml`](.github/workflows/coverage.yaml) | coverage report, not required | `task coverage` |
 | [`scorecard.yaml`](.github/workflows/scorecard.yaml) | OpenSSF Scorecard grade, on `main` only | — |
 
-`security` also runs every day, so it can fail without a change to the code.
+`quality` and `security` must pass before a merge. `security` also runs every day, so it can
+fail without a change to the code.
 
 ## Submitting a change
 
