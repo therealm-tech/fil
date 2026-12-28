@@ -2,19 +2,27 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
+use self::input::Input;
 use super::{
     Backend, BackendError, Glance, Launch, OpenSession, Opened, Outcome, Placed, SessionState,
-    Start,
+    Start, Told,
 };
 
 const START_TIMEOUT_MS: &str = "60000";
+mod input;
+
+/// Claude Code sets the draft aside, and gives it back after the next message.
+const STASH: &str = "ctrl+s";
+const STASH_POLL: Duration = Duration::from_millis(100);
+const STASH_POLLS: usize = 20;
 /// The name the side bar rows of the user refer to, as `$prs`.
 const TOKEN: &str = "prs";
 const TOKEN_TTL_MS: &str = "300000";
@@ -39,6 +47,9 @@ impl Refusal {
 pub trait Cli: Send + Sync {
     /// Runs `herdr` with `args`, and gives the `result` it prints.
     fn run(&self, args: Vec<String>) -> impl Future<Output = Result<Value, Refusal>> + Send;
+
+    /// Runs `herdr` with `args`, and gives the text it prints.
+    fn text(&self, args: Vec<String>) -> impl Future<Output = Result<String, Refusal>> + Send;
 }
 
 pub struct Process;
@@ -50,16 +61,39 @@ struct Answer {
     error: Option<Refusal>,
 }
 
-impl Cli for Process {
-    async fn run(&self, args: Vec<String>) -> Result<Value, Refusal> {
-        let output = Command::new("herdr")
+impl Process {
+    async fn output(args: Vec<String>) -> Result<Output, Refusal> {
+        Command::new("herdr")
             .args(args)
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .output()
             .await
-            .map_err(|error| Refusal::new("not_run", &error))?;
+            .map_err(|error| Refusal::new("not_run", &error))
+    }
+}
+
+impl Cli for Process {
+    async fn run(&self, args: Vec<String>) -> Result<Value, Refusal> {
+        let output = Self::output(args).await?;
         parse(output.status.success(), &output.stdout, &output.stderr)
+    }
+
+    async fn text(&self, args: Vec<String>) -> Result<String, Refusal> {
+        let output = Self::output(args).await?;
+        if !output.status.success() {
+            parse(false, &output.stdout, &output.stderr)?;
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+}
+
+/// A leading space keeps a message starting with a dash from being read as an option.
+fn as_argument(message: String) -> String {
+    if message.starts_with('-') {
+        format!(" {message}")
+    } else {
+        message
     }
 }
 
@@ -221,6 +255,39 @@ impl<C: Cli> Herdr<C> {
             .find(|workspace| workspace["label"] == label(topic))
             .and_then(|workspace| workspace["workspace_id"].as_str())
             .map(ToOwned::to_owned))
+    }
+
+    async fn input(&self, pane: &str) -> Outcome<Input> {
+        let args = [
+            "pane", "read", pane, "--source", "visible", "--format", "ansi",
+        ];
+        let screen = self
+            .cli
+            .text(args.map(ToOwned::to_owned).to_vec())
+            .await
+            .map_err(translate)?;
+        let input = input::read(&screen);
+        tracing::debug!(pane, ?input, "input box read");
+        Ok(input)
+    }
+
+    /// Whether the input box is free, once the draft it held is set aside.
+    async fn clear_input(&self, pane: &str) -> Outcome<bool> {
+        match self.input(pane).await? {
+            Input::Empty => return Ok(true),
+            Input::Other => return Ok(false),
+            Input::Draft => {}
+        }
+        self.run(&["pane", "send-keys", pane, STASH])
+            .await
+            .map_err(translate)?;
+        for _ in 0..STASH_POLLS {
+            if self.input(pane).await? == Input::Empty {
+                return Ok(true);
+            }
+            tokio::time::sleep(STASH_POLL).await;
+        }
+        Ok(false)
     }
 
     async fn report(&self, kind: &str, id: &str, line: Option<&str>) -> Outcome<()> {
@@ -440,14 +507,20 @@ impl<C: Cli> Backend for Herdr<C> {
         Ok(())
     }
 
+    async fn tell(&self, session: String, message: String) -> Outcome<Told> {
+        let pane = self.pane_of(&session).await?;
+        if !self.clear_input(&pane).await? {
+            return Ok(Told::UserWriting);
+        }
+        self.run(&["agent", "prompt", &pane, &as_argument(message)])
+            .await
+            .map_err(translate)?;
+        Ok(Told::Delivered)
+    }
+
     async fn send(&self, session: String, message: String) -> Outcome<()> {
         let pane = self.pane_of(&session).await?;
-        // A leading space keeps a message starting with a dash from being read as an option.
-        let message = if message.starts_with('-') {
-            format!(" {message}")
-        } else {
-            message
-        };
+        let message = as_argument(message);
         self.run(&[
             "agent",
             "prompt",
@@ -769,6 +842,66 @@ mod tests {
                 "workspace report-metadata w-SBOM --source fil --clear-token prs",
             ]
         );
+    }
+
+    async fn told(screens: &[&str]) -> (Outcome<Told>, Vec<String>) {
+        let calls = Calls::default();
+        let mut cli = MockCli::new();
+        let seen = Arc::clone(&calls);
+        cli.expect_run().returning(move |args| {
+            seen.lock().unwrap().push(args.join(" "));
+            Box::pin(async { Ok(agent("idle", None, Some(ID))) })
+        });
+        let mut screens: Vec<_> = screens
+            .iter()
+            .map(|input| format!("────\n{input}\n────"))
+            .collect();
+        cli.expect_text().returning(move |_| {
+            let screen = if screens.len() > 1 {
+                screens.remove(0)
+            } else {
+                screens[0].clone()
+            };
+            Box::pin(async { Ok(screen) })
+        });
+
+        let told = Herdr::with(cli)
+            .tell(ID.to_owned(), "hello".to_owned())
+            .await;
+
+        let calls = calls.lock().unwrap().clone();
+        (told, calls)
+    }
+
+    #[tokio::test]
+    async fn a_message_leaves_the_draft_of_the_user_aside() {
+        let (told, calls) = told(&["❯ my draft", "❯ my draft", "❯"]).await;
+
+        assert_eq!(told, Ok(Told::Delivered));
+        assert_eq!(
+            calls,
+            [
+                "agent list",
+                "pane send-keys p1 ctrl+s",
+                "agent prompt p1 hello"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_message_to_an_empty_input_box_brings_no_former_draft_back() {
+        let (told, calls) = told(&["❯"]).await;
+
+        assert_eq!(told, Ok(Told::Delivered));
+        assert_eq!(calls, ["agent list", "agent prompt p1 hello"]);
+    }
+
+    #[tokio::test]
+    async fn a_message_does_not_join_what_cannot_be_set_aside() {
+        let (told, calls) = told(&["! ls"]).await;
+
+        assert_eq!(told, Ok(Told::UserWriting));
+        assert_eq!(calls, ["agent list"]);
     }
 
     #[test]

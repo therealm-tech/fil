@@ -66,6 +66,13 @@ pub enum Placed {
     NotDisplayed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    Delivered,
+    /// Nothing was sent: the user is writing there.
+    UserWriting,
+}
+
 /// What the user sees at a glance. A line left out is removed from where it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glance {
@@ -116,6 +123,10 @@ pub trait Backend: Send + Sync {
     /// Returns once the agent's turn is over, however long that takes.
     fn settled(&self, session: String) -> impl Future<Output = Outcome<()>> + Send;
 
+    /// Adds a message to an open session without touching what the user is writing there. A busy
+    /// agent takes it in as soon as it can.
+    fn tell(&self, session: String, message: String) -> impl Future<Output = Outcome<Told>> + Send;
+
     /// Gives a message to a session whose turn is over, and returns once the agent works on it.
     fn send(&self, session: String, message: String) -> impl Future<Output = Outcome<()>> + Send;
 
@@ -156,6 +167,14 @@ impl Backend for Detached {
     }
 
     fn settled(&self, _session: String) -> impl Future<Output = Outcome<()>> + Send {
+        ready(Err(BackendError::Unsupported))
+    }
+
+    fn tell(
+        &self,
+        _session: String,
+        _message: String,
+    ) -> impl Future<Output = Outcome<Told>> + Send {
         ready(Err(BackendError::Unsupported))
     }
 
