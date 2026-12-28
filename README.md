@@ -36,8 +36,8 @@ back days later, from any session.
   forges you use, signed in, to read the state of pull requests and merge requests. For a GitLab
   other than gitlab.com, sign in with `glab auth login --hostname <host>`: fil ignores
   `GITLAB_TOKEN` there.
-- Optionally, [herdr](#herdr), for fil to open and close sessions. Without it, fil only keeps track
-  of them.
+- Optionally, [herdr](#herdr) or [herdr-core](#herdr-core), which Ovis and the Herdr app run on, for
+  fil to open and close sessions. Without either, fil only keeps track of them.
 
 ### Installation
 
@@ -92,8 +92,9 @@ The build lands in `~/.cargo/bin`.
 The commands of this README run the build, `~/.cargo/bin/fil`: replace it with the path you
 installed fil at.
 
-With herdr, take the `mcp add` command of your agent from [Setting up herdr](#setting-up-herdr)
-instead. The rest is the same.
+With herdr or herdr-core, take the `mcp add` command of your agent from
+[Setting up herdr](#setting-up-herdr) or [Setting up herdr-core](#setting-up-herdr-core) instead. The
+rest is the same.
 
 #### Claude Code
 
@@ -147,7 +148,7 @@ the README of fil-pi says for Pi. Each one has a flag of the same purpose, liste
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `FIL_DATABASE` | no | `$XDG_DATA_HOME/fil/fil.db`, or `~/.local/share/fil/fil.db` | SQLite database |
-| `FIL_BACKEND` | no | `none` | What displays the sessions: `herdr`, see [herdr](#herdr), or `none` |
+| `FIL_BACKEND` | no | `none` | What displays the sessions: `herdr`, see [herdr](#herdr), `herdr-core`, see [herdr-core](#herdr-core), or `none` |
 | `FIL_SCOPES` | no | — | Directories whose topics are kept apart, see [Scopes](#scopes) |
 | `FIL_LOG_FILTER` | no | `info` | `tracing` filter directive |
 | `FIL_LOG_FORMAT` | no | `text` | `text` or `json`, written to stderr |
@@ -173,7 +174,7 @@ belong there.
 ### Usage
 
 Ask the agent, in a new session. Listing, opening, closing and messaging sessions
-takes [herdr](#herdr).
+takes [herdr](#herdr) or [herdr-core](#herdr-core).
 
 - "Create a topic for the SBOM rollout, and put this session in it."
 - "Group my open sessions on the SBOM rollout in that topic."
@@ -334,6 +335,57 @@ herdr server reload-config
 
 The command does not get the variables given to the agent: repeat `FIL_DATABASE` there when you set
 it.
+
+## herdr-core
+
+[Ovis](https://github.com/ovis-sh/ovis) and the [Herdr app](https://github.com/herdrdev/herdr-app)
+display the terminals of [herdr-core](https://github.com/herdrdev/herdr-core). With it, fil lists the
+open sessions, opens, closes and reopens them, and sends them messages. A topic is a workspace in
+Ovis, and a session a tab in it.
+
+Ovis can also run on herdr: **Settings > Runtime** tells which. On herdr, follow
+[Setting up herdr](#setting-up-herdr) instead.
+
+### Setting up herdr-core
+
+It takes herdr-core 0.1.23 or newer, with the `herdr-core` command in the `PATH`. Declare fil with
+`FIL_BACKEND=herdr-core`. To Claude Code:
+
+```sh
+claude mcp add --scope user fil --env FIL_BACKEND=herdr-core -- ~/.cargo/bin/fil mcp
+```
+
+To OpenCode:
+
+```sh
+opencode mcp add fil --env FIL_BACKEND=herdr-core -- ~/.cargo/bin/fil mcp
+```
+
+Then add a hook to `~/.claude/settings.json`, beside `PostToolUse`. fil does not see the sessions you
+open yourself without it:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "FIL_BACKEND=herdr-core ~/.cargo/bin/fil hook" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+herdr-core sets `HC_TERMINAL_ID`, which tells fil the terminal an agent runs in: leave it unset.
+
+### What differs from herdr
+
+- Pull requests are not shown beside the sessions: ask the agent for those of the topic.
+- The Herdr app keeps its own arrangement: a session that joins a topic stays where it is on screen,
+  and the space of a topic is named after a directory.
+- A Pi session is seen only when fil reopened it.
 
 ## Contributing
 

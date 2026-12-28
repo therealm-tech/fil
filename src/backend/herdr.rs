@@ -3,26 +3,20 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::process::{Output, Stdio};
-use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-use self::input::Input;
+use super::input::{self, Input, STASH, STASH_POLL, STASH_POLLS};
+use super::title::{self, says_something};
 use super::{
     AgentKind, Backend, BackendError, Glance, Group, Health, Launch, OpenSession, Opened, Outcome,
     Placed, SessionState, Start, Told,
 };
 
 const START_TIMEOUT_MS: &str = "60000";
-mod input;
-
-/// Claude Code sets the draft aside, and gives it back after the next message.
-const STASH: &str = "ctrl+s";
-const STASH_POLL: Duration = Duration::from_millis(100);
-const STASH_POLLS: usize = 20;
 /// The names the side bar rows of the user refer to, as `$prs`. A row is a single line, and a colour
 /// belongs to a name: each state has its own.
 const TOKEN: &str = "prs";
@@ -236,16 +230,7 @@ impl Agent {
 
     /// What the agent says it works on.
     fn task(&self) -> Option<&str> {
-        let title = self.title.as_deref()?;
-        if self.agent() != Some(AgentKind::Pi) {
-            return says_something(title).then_some(title);
-        }
-        // `π - <directory>`, or `π - <name> - <directory>` once the session has a name.
-        let (_, directory) = self.cwd.rsplit_once('/')?;
-        title
-            .strip_prefix("π - ")?
-            .strip_suffix(directory)?
-            .strip_suffix(" - ")
+        title::task(self.agent(), self.title.as_deref()?, &self.cwd)
     }
 
     fn state(&self) -> SessionState {
@@ -264,11 +249,6 @@ fn agent_name(session: &str) -> String {
     let mut name = "fil-".to_owned();
     name.extend(digits.take(28).map(|c| c.to_ascii_lowercase()));
     name
-}
-
-/// herdr numbers a tab nobody named, and Claude Code goes by its own name until its first task.
-fn says_something(title: &str) -> bool {
-    !title.chars().all(|c| c.is_ascii_digit()) && title != "Claude Code"
 }
 
 /// herdr reads an argument starting with a dash as an option.

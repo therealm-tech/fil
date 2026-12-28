@@ -23,11 +23,12 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::ParseError;
 
 use crate::backend::herdr::Herdr;
+use crate::backend::herdr_core::HerdrCore;
 use crate::backend::{Backend, BackendError, Detached};
 use crate::caller::Caller;
 use crate::config::{BackendKind, Cli, Command, LogFormat, McpArgs, NoHome};
 use crate::forge::Forges;
-use crate::hook::ToolUse;
+use crate::hook::{Event, ToolUse};
 use crate::scope::Scopes;
 use crate::server::TopicServer;
 use crate::store::{Store, StoreError};
@@ -45,7 +46,9 @@ enum Error {
     #[error("the hook input could not be read: {0}")]
     Input(io::Error),
     #[error("the hook input is not what Claude Code sends: {0}")]
-    ToolUse(#[from] serde_json::Error),
+    Event(#[from] serde_json::Error),
+    #[error("the session could not be recorded: {0}")]
+    Session(#[from] BackendError),
     #[error("the terminal could not be used: {0}")]
     Terminal(io::Error),
     #[error("the MCP client did not connect: {0}")]
@@ -94,13 +97,28 @@ async fn run(cli: Cli) -> Result<(), Error> {
                     let herdr = Herdr::new(args.herdr_pane.clone());
                     serve_mcp(store, herdr, args).await
                 }
+                BackendKind::HerdrCore => {
+                    let herdr_core = HerdrCore::new(args.herdr_core_terminal.clone());
+                    serve_mcp(store, herdr_core, args).await
+                }
             }
         }
-        Command::Hook => record(&database).await,
+        Command::Hook(args) => {
+            let input = io::read_to_string(io::stdin()).map_err(Error::Input)?;
+            match (serde_json::from_str(&input)?, cli.backend) {
+                (Event::PostToolUse(tool_use), _) => record(&database, &tool_use).await,
+                (Event::SessionStart { session_id }, BackendKind::HerdrCore) => {
+                    let herdr_core = HerdrCore::new(args.herdr_core_terminal);
+                    Ok(herdr_core.started(&session_id).await?)
+                }
+                _ => Ok(()),
+            }
+        }
         Command::Browse(args) => {
             let session = match cli.backend {
                 BackendKind::None => Err(BackendError::Unsupported),
                 BackendKind::Herdr => Herdr::new(args.herdr_pane).current().await,
+                BackendKind::HerdrCore => HerdrCore::new(args.herdr_core_terminal).current().await,
             };
             browse::run(&database, session)
                 .await
@@ -109,9 +127,7 @@ async fn run(cli: Cli) -> Result<(), Error> {
     }
 }
 
-async fn record(database: &Path) -> Result<(), Error> {
-    let input = io::read_to_string(io::stdin()).map_err(Error::Input)?;
-    let tool_use: ToolUse = serde_json::from_str(&input)?;
+async fn record(database: &Path, tool_use: &ToolUse) -> Result<(), Error> {
     let opened = tool_use.opened();
     // The hook runs after every command: only the few that open a pull request need the database.
     if opened.is_empty() {

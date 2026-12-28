@@ -9,6 +9,9 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 pub mod herdr;
+pub mod herdr_core;
+mod input;
+mod title;
 
 /// The program a session runs, which alone can reopen it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]

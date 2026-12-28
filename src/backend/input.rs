@@ -1,7 +1,14 @@
 //! What stands in the input box of an agent, read from the screen: nothing else tells whether the
 //! user is writing.
 
+use std::time::Duration;
+
 use crate::backend::AgentKind;
+
+/// Claude Code sets the draft aside, and gives it back after the next message.
+pub const STASH: &str = "ctrl+s";
+pub const STASH_POLL: Duration = Duration::from_millis(100);
+pub const STASH_POLLS: usize = 20;
 
 const RESET: &str = "\u{1b}[0m";
 const DIM: &str = "\u{1b}[2m";

@@ -4,7 +4,7 @@
 
 fil is one binary. `fil mcp` is an MCP server over stdio that an agent starts with each of its
 sessions. The servers share nothing but a SQLite database. `fil hook` is a short-lived process that
-Claude Code runs after each command of an agent. `fil browse` is one too, which the user runs from a
+Claude Code runs after each command of an agent, and when a session starts. `fil browse` is one too, which the user runs from a
 key of what displays the sessions.
 
 ```mermaid
@@ -18,8 +18,10 @@ flowchart LR
   fil1 -->|"opens, closes, reads states"| backend["backend"]
   fil2 -->|"opens, closes, reads states"| backend
   backend -->|"runs its command"| herdr["herdr"]
-  agent1 -.->|"after each command"| hook["fil hook"]
+  backend -->|"speaks its protocol"| herdr_core["herdr-core"]
+  agent1 -.->|"after each command, at each start"| hook["fil hook"]
   hook -->|"records opened pull requests"| db
+  hook -->|"labels the terminal with its session"| herdr_core
   fil1 -->|"reads pull requests with gh and glab"| forges["GitHub, GitLab"]
   user -.->|"presses a key"| browse["fil browse"]
   browse -->|"reads pull requests of the session"| db
@@ -38,10 +40,13 @@ flowchart LR
   closes them, talks to them and learns their state. `FIL_BACKEND` picks the implementation:
   - `Detached` displays nothing: it refuses to open or close, and leaves every state unknown;
   - `Herdr` ([`src/backend/herdr.rs`](src/backend/herdr.rs)) runs the `herdr` command. A topic is a
-    workspace there, and a session a tab in it.
+    workspace there, and a session a tab in it;
+  - `HerdrCore` ([`src/backend/herdr_core.rs`](src/backend/herdr_core.rs)) speaks the protocol of
+    herdr-core through `herdr-core connect`. A session is a terminal there, whose labels say its
+    topic. See [ADR-0001](docs/adr/0001-display-sessions-through-herdr-core.md).
 
 - **Hook** ([`src/hook.rs`](src/hook.rs)): finds, in what Claude Code reports of a command, the pull
-  requests it opened.
+  requests it opened, and tells `HerdrCore` which session starts in a terminal.
 - **Forge** ([`src/forge.rs`](src/forge.rs)): the trait through which fil reads the title, checks,
   review and conflicts of pull requests. `Forges` asks GitHub with `gh`, and each GitLab instance
   with `glab`, at the same time and for several of them per request.
@@ -109,8 +114,8 @@ is expected, and an answer never expects one, so that two agents do not keep a c
 Claude Code queues a message it gets while it works. One for a session that waits for the user goes
 once they have answered. An answer comes back as a message too, and the sender does not wait for it.
 
-`Herdr` types the message in the session, where the user may be writing. It reads the input box on the
-screen first, and has Claude Code stash a draft, which comes back once the message is gone. What
+Both backends type the message in the session, where the user may be writing. They read the input box on the
+screen first, and have Claude Code stash a draft, which comes back once the message is gone. What
 cannot be stashed that way, such as a shell command, makes the message wait. So does any draft in Pi,
 which has no stash.
 
@@ -180,6 +185,22 @@ be read has an unknown state: the topic is shown all the same.
   which has not run while the agent asks to trust its directory. The name identifies the session
   meanwhile.
 
+- **herdr-core holds terminals, and labels say the rest.** It has no workspaces or tabs. Its clients
+  group terminals by the labels `herdr.space` and `herdr.tab`, and Ovis reads the names from
+  `ovis.workspace` and `ovis.tab`. fil writes the same ones, so it needs nothing from the client on
+  screen. `fil.topic` and `fil.scope` find the space of a topic, even once the user renamed it.
+- **fil leaves the arrangement of the Herdr app alone.** The app keeps it in a document of its own,
+  whose format is internal, and ignores the labels of a terminal it has placed.
+- **A label names the session of a herdr-core terminal.** herdr-core does not know it. `HerdrCore`
+  writes it on the sessions it opens, and the `SessionStart` hook on the others, and again when the
+  user clears or resumes a conversation. In the middle of a turn the hook is that of another agent,
+  which a command of the first one runs, so it is ignored.
+- **The state of a herdr-core session is what its agent reports.** Claude Code and Pi report it to
+  their terminal. An agent that left its shell behind reports nothing, so its session is closed.
+- **fil attaches to a herdr-core terminal to read its input box.** The text herdr-core gives has no
+  styles, which alone tell a draft from a suggestion. It would also add a message to a draft left
+  alone for a minute, and submit both, so fil sets the draft aside itself.
+
 ## Invariants and constraints
 
 - Topic names are unique in a scope, whatever the case of their ASCII letters.
@@ -204,6 +225,11 @@ be read has an unknown state: the topic is shown all the same.
 - `session_start` opens Claude Code sessions only. A Pi session is started by the user, and joins a
   topic with the [fil-pi](https://github.com/therealm-tech/fil-pi) extension.
 - Without herdr's Pi integration, a Pi session that fil did not reopen reads as closed.
+- No client of herdr-core shows pull requests beside a session: `HerdrCore` shows none.
+- Under the Herdr app, a session that joins a topic is not moved, and a space has the name of a
+  directory.
+- `HerdrCore` sees neither the sessions of the other machines of a herdr-core, nor a Pi session that
+  fil did not reopen.
 - Pi looks a conversation up in the directory of the session, and starts an empty one under the same id
   when it is not there.
 - A session open outside the backend, such as in another terminal, reads as closed.
