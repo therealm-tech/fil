@@ -10,5 +10,6 @@ SELECT
     ) AS pull_requests
 FROM topics
 LEFT JOIN sessions ON topics.id = sessions.topic_id
+WHERE topics.scope = ?
 GROUP BY topics.id
 ORDER BY topics.name;

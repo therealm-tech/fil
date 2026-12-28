@@ -26,6 +26,8 @@ flowchart LR
 
 - **Server** ([`src/server.rs`](src/server.rs)): the MCP tools, their wording, and the rules a call
   must meet. The agent is its only user.
+- **Scopes** ([`src/scope.rs`](src/scope.rs)): which scope a directory belongs to, as the user
+  configures it.
 - **Store** ([`src/store.rs`](src/store.rs)): topics and sessions in SQLite, and the migrations.
 - **Backend** ([`src/backend.rs`](src/backend.rs)): the trait through which fil opens sessions,
   closes them, talks to them and learns their state. `FIL_BACKEND` picks the implementation:
@@ -58,6 +60,16 @@ topic and starts with none.
 
 A refused call says what to do instead: an unknown topic comes back with the existing ones. The
 agent corrects itself without asking the user.
+
+## Scopes
+
+A topic belongs to a scope, and its name is unique there only. The scope of a session is that of its
+topic, or else that of its directory. So a session of a topic keeps its scope in a directory outside
+all of them, such as a git worktree.
+
+The server looks everything up in the scope of the calling session. A topic or a session of another
+one is refused as if it did not exist, and a pull request or a directory of another one is refused
+too. The agent has nothing to choose, so it cannot mix two scopes up.
 
 ## Parking and resuming
 
@@ -124,6 +136,10 @@ be read has an unknown state: the topic is shown all the same.
 
 ## Limitations
 
+- The topics of a scope that is renamed, or no longer configured, are out of reach until its name is
+  configured again.
+- Scopes keep work apart, they do not protect it: every topic is in one database, which any program
+  of the user can read.
 - The hook sees `gh pr create` and `glab mr create`, run in the foreground. A pull request opened
   another way joins a topic with `pr_attach`.
 - GitLab merge requests, and pull requests outside github.com, are listed with an unknown state.
