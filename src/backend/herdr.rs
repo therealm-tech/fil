@@ -1478,6 +1478,7 @@ mod tests {
             (Value::Null, None),
         ];
         for (session, expected) in cases {
+            let case = session.to_string();
             let answer = json!({"pane": {"agent_session": session}});
             let (herdr, calls) = herdr(vec![("pane get", Ok(answer))]);
             let herdr = Herdr {
@@ -1487,8 +1488,8 @@ mod tests {
 
             let current = herdr.current().await;
 
-            assert_eq!(current, Ok(expected));
-            assert_eq!(*calls.lock().unwrap(), ["pane get p1"]);
+            assert_eq!(current, Ok(expected), "{case}");
+            assert_eq!(*calls.lock().unwrap(), ["pane get p1"], "{case}");
         }
     }
 

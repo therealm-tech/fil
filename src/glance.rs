@@ -249,12 +249,9 @@ mod tests {
     use crate::backend::AgentKind;
     use crate::backend::{Detached, MockBackend};
     use crate::forge::MockForge;
+    use crate::pull_request::testing::url;
     use crate::store::Session;
     use crate::topic::TopicName;
-
-    fn url(number: usize) -> PullRequestUrl {
-        PullRequestUrl::parse(&format!("https://github.com/o/r/pull/{number}")).unwrap()
-    }
 
     fn opened(checks: Option<Checks>) -> PullRequest {
         PullRequest {
