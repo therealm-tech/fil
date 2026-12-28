@@ -17,7 +17,7 @@ const POLL: Duration = Duration::from_secs(10);
 const REFRESH: Duration = Duration::from_secs(60);
 
 /// What fits in a narrow side bar, once the backend has made it an item of a list.
-const MAX_CHARS: usize = 18;
+const MAX_CHARS: usize = 20;
 /// How many lines a session takes at most.
 const MAX_LINES: usize = 5;
 
@@ -290,7 +290,7 @@ mod tests {
 
         let name = name(&url);
 
-        assert_eq!(name, "a-rather-long…#288");
+        assert_eq!(name, "a-rather-long-p…#288");
         assert_eq!(name.chars().count(), MAX_CHARS);
     }
 

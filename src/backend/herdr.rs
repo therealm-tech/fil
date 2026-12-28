@@ -34,8 +34,6 @@ const STATES: [(Health, &str); 4] = [
     (Health::Unknown, ""),
 ];
 const DOT: &str = "•";
-/// herdr trims the spaces a text starts with, unless something invisible comes first.
-const INDENT: &str = "\u{200b}  ";
 /// herdr refuses a report that names more of them.
 const TOKENS_PER_REPORT: usize = 16;
 const TOKEN_TTL_MS: &str = "300000";
@@ -308,16 +306,12 @@ impl<C: Cli> Herdr<C> {
         &self,
         kind: &str,
         id: &str,
-        agent: Option<&str>,
         tokens: &[(String, Option<String>)],
     ) -> Outcome<()> {
         for tokens in tokens.chunks(TOKENS_PER_REPORT) {
             let mut args: Vec<_> = [kind, "report-metadata", id, "--source", "fil"]
                 .map(ToOwned::to_owned)
                 .to_vec();
-            if let Some(agent) = agent {
-                args.extend(["--display-agent".to_owned(), format!("Agent: {agent}")]);
-            }
             for (name, text) in tokens {
                 match text {
                     Some(text) => args.extend(["--token".to_owned(), format!("{name}={text}")]),
@@ -574,17 +568,15 @@ impl<C: Cli> Backend for Herdr<C> {
             .find(|agent| agent.runs(&glance.session))
             .ok_or(BackendError::Failed)?;
         let listed = &glance.pull_requests;
-        let title = (!listed.is_empty()).then(|| "PRs:".to_owned());
-        let mut tokens = vec![(TOKEN.to_owned(), title)];
+        let mut tokens = Vec::new();
         for (at, name) in ITEM_TOKENS.iter().enumerate() {
             tokens.extend(STATES.map(|(health, suffix)| {
                 let item = listed.get(at).filter(|item| item.health == health);
-                let text = item.map(|item| format!("{INDENT}{DOT} {}", item.text));
+                let text = item.map(|item| format!("{DOT} {}", item.text));
                 (format!("{name}{suffix}"), text)
             }));
         }
-        self.report("pane", &agent.pane_id, agent.kind.as_deref(), &tokens)
-            .await?;
+        self.report("pane", &agent.pane_id, &tokens).await?;
         if let Some((topic, summary)) = &glance.topic
             && let Some(workspace) = self.workspace_of(topic).await?
         {
@@ -604,7 +596,7 @@ impl<C: Cli> Backend for Herdr<C> {
                     summary.and_then(|summary| some(summary.waiting)),
                 ),
             ];
-            self.report("workspace", &workspace, None, &tokens).await?;
+            self.report("workspace", &workspace, &tokens).await?;
         }
         Ok(())
     }
@@ -912,15 +904,7 @@ mod tests {
 
         let calls = calls.lock().unwrap();
         assert!(calls[1].starts_with("pane report-metadata p1 "));
-        assert!(calls[1].contains("--display-agent Agent: claude"));
-        assert_eq!(
-            set_by(&calls[1]),
-            [
-                "prs=PRs:",
-                "pr1_failing=\u{200b}  • api#1",
-                "pr2=\u{200b}  • web#2"
-            ]
-        );
+        assert_eq!(set_by(&calls[1]), ["pr1_failing=• api#1", "pr2=• web#2"]);
         assert!(calls[4].starts_with("workspace report-metadata w-SBOM "));
         assert_eq!(set_by(&calls[4]), ["prs=3 PRs", "prs_failing=• 1"]);
     }
@@ -942,7 +926,7 @@ mod tests {
         let cleared = calls[1..]
             .iter()
             .map(|call| call.matches("--clear-token ").count());
-        assert_eq!(cleared.collect::<Vec<_>>(), [TOKENS_PER_REPORT, 5]);
+        assert_eq!(cleared.collect::<Vec<_>>(), [TOKENS_PER_REPORT, 4]);
     }
 
     async fn told(screens: &[&str]) -> (Outcome<Told>, Vec<String>) {

@@ -148,8 +148,6 @@ rows = [
 [ui.sidebar.agents]
 rows = [
   ["state_icon", "machine", "workspace", "tab"],
-  ["agent"],
-  ["$prs"],
   [
     { token = "$pr1_failing", fg = "#f38ba8" },
     { token = "$pr1_waiting", fg = "#fab387" },
@@ -191,10 +189,8 @@ A session lists the open pull requests and merge requests it takes care of, by p
 hides the rows left empty:
 
 ```text
-Agent: claude
-PRs:
-  • api#14
-  • website#8
+• api#14
+• website#8
 ```
 
 | Colour | Name | Meaning |
