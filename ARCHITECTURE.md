@@ -169,6 +169,9 @@ be read has an unknown state: the topic is shown all the same.
 - **The database keeps the agent of each session.** Once a session is closed, nothing else tells
   whether Claude Code or Pi can reopen it. fil reads it from the backend when the session is assigned,
   and again when its topic is parked. Without an answer, it takes a session for one of Claude Code.
+- **The calling agent says which one it is.** Claude Code and Pi name themselves when they connect to
+  the server, so `session_start` opens the same one even when the backend does not see the calling
+  session, or its integration is missing.
 - **The id of a Pi session comes from a file name.** herdr's Pi integration reports the file of the
   conversation, not its id, and Pi names that file `<date>_<id>.jsonl`.
 - **The screen tells whether Pi is ready.** herdr takes Pi for ready while it asks whether to trust the
@@ -223,8 +226,8 @@ be read has an unknown state: the topic is shown all the same.
   another way joins a topic with `pr_attach`.
 - Pull requests of a GitHub other than github.com are listed with an unknown state.
 - An approved merge request reads as one without a review: GitLab only says what is missing.
-- `session_start` opens a session of the calling agent, or of the one it is asked for. When the backend
-  does not see the calling session, it opens Claude Code. OpenCode sessions cannot be opened.
+- `session_start` opens a session of the calling agent, or of the one it is asked for. OpenCode
+  sessions cannot be opened: called from one, it opens Claude Code.
 - A Pi session joins a topic with the [fil-pi](https://github.com/therealm-tech/fil-pi) extension.
 - Without herdr's Pi integration, a Pi session that fil did not open reads as closed.
 - No client of herdr-core shows pull requests beside a session: `HerdrCore` shows none.

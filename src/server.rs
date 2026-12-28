@@ -996,8 +996,11 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         })
     }
 
-    /// The agent of the calling session, or Claude Code when the backend does not tell.
+    /// The agent of the calling session, or Claude Code when nothing tells.
     async fn own_agent(&self) -> AgentKind {
+        if let Some(agent) = self.caller.agent() {
+            return agent;
+        }
         let displayed = self.backend.sessions().await;
         let caller = self.caller.session();
         let agent = match (&displayed, &caller) {
@@ -1174,10 +1177,14 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         };
         let displayed = self.backend.sessions().await;
         let agent = displayed.as_ref().ok().and_then(|all| agent_of(all, id));
+        let own = self
+            .caller
+            .agent()
+            .filter(|_| Some(id) == caller.as_deref());
         let session = match known {
             Some(known) => Session {
                 topic_id: topic.id,
-                agent: agent.unwrap_or(known.agent),
+                agent: own.or(agent).unwrap_or(known.agent),
                 title: title.unwrap_or(known.title),
                 ..known
             },
@@ -1188,7 +1195,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                 directory: self.caller.directory.clone(),
                 model: None,
                 reopen: false,
-                agent: agent.unwrap_or(AgentKind::ClaudeCode),
+                agent: own.or(agent).unwrap_or(AgentKind::ClaudeCode),
             },
             None => {
                 let open = self.open_session(id, displayed).await?;
@@ -1353,6 +1360,9 @@ impl<B: Backend + 'static, F: Forge + 'static> ServerHandler for TopicServer<B, 
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if let Some(client) = context.client_info() {
+            self.caller.introduce(&client.name);
+        }
         self.caller.follow(&*self.backend).await;
         let call = ToolCallContext::new(self, request, context);
         Self::tool_router().call(call).await
@@ -1362,6 +1372,7 @@ impl<B: Backend + 'static, F: Forge + 'static> ServerHandler for TopicServer<B, 
 #[cfg(test)]
 mod tests {
     use rmcp::ServiceExt;
+    use rmcp::model::{ClientCapabilities, ClientConfig};
     use sqlx::SqlitePool;
     use tokio::sync::mpsc;
 
@@ -2601,6 +2612,49 @@ mod tests {
         let result = server(&pool, "s1").start(params).await;
 
         assert!(matches!(result, Err(Refusal::NoSuchDirectory(_))));
+    }
+
+    #[sqlx::test]
+    async fn a_client_that_says_it_is_pi_starts_pi_even_unseen(pool: SqlitePool) {
+        let mut backend = in_states(&[]);
+        let mut launches = opens(&mut backend, Ok(Opened::Ready));
+        backend
+            .expect_current()
+            .returning(|| Box::pin(async { Ok(None) }));
+        backend
+            .expect_send()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        let server = with_backend(&pool, "s1", backend);
+        let (client, server_side) = tokio::io::duplex(4096);
+        tokio::spawn(async move { server.serve(server_side).await.unwrap().waiting().await });
+        let info = ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new("pi", "1.12.0"),
+        );
+        let client = info.serve(client).await.unwrap();
+        let arguments = serde_json::json!({
+            "title": "deployment",
+            "directory": absolute("/"),
+            "brief": "deploy it",
+        });
+        let call = CallToolRequestParams::new("session_start")
+            .with_arguments(arguments.as_object().unwrap().clone());
+
+        client.call_tool(call).await.unwrap();
+
+        assert_eq!(launches.try_recv().unwrap().agent, AgentKind::Pi);
+    }
+
+    #[sqlx::test]
+    async fn an_unseen_pi_session_is_assigned_as_one(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        let server = server(&pool, "s1");
+        server.caller.introduce("pi");
+
+        server.assign(to("SBOM", Some("work"), None)).await.unwrap();
+
+        let saved = Store::from(pool).session("s1").await.unwrap();
+        assert_eq!(saved.unwrap().agent, AgentKind::Pi);
     }
 
     #[sqlx::test]
