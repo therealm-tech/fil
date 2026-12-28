@@ -5,7 +5,9 @@ edition = "2024"
 description = "Groups coding-agent sessions by topic, driven by the agents over MCP"
 repository = "https://github.com/therealm-tech/fil"
 license = "Apache-2.0"
-publish = false
+keywords = ["mcp", "agents", "claude-code", "sessions"]
+categories = ["command-line-utilities", "development-tools"]
+include = ["/LICENSE", "/README.md", "/build.rs", "/migrations", "/queries", "/src"]
 
 [dependencies]
 clap = { version = "=4.6.10", features = ["derive", "env"] }

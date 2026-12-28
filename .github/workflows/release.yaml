@@ -123,3 +123,56 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" "${notes[@]}" \
             dist/* "$SBOM" "$BUNDLE"
+
+  crates-io:
+    name: crates-io
+    needs:
+      - github-release
+    runs-on: ubuntu-26.04
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # crates.io never takes the same version twice: without this, a second run
+      # of a release fails here.
+      - name: check whether crates.io already has this version
+        id: crate
+        run: |
+          index="$(mktemp)"
+          status="$(curl --silent --show-error --retry 3 --output "$index" \
+            --write-out '%{http_code}' https://index.crates.io/3/f/fil)"
+          case "$status" in
+            200) ;;
+            404) : > "$index" ;;
+            *)
+              echo "the crates.io index answered HTTP ${status}" >&2
+              exit 1
+              ;;
+          esac
+          published="$(jq --slurp --arg version "${GITHUB_REF_NAME#v}" \
+            'any(.[]; .vers == $version)' "$index")"
+          echo "published=${published}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: install the tools
+        if: steps.crate.outputs.published == 'false'
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          cache: false
+          install_args: rust
+
+      - name: get a short-lived crates.io token
+        if: steps.crate.outputs.published == 'false'
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: publish the crate
+        if: steps.crate.outputs.published == 'false'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked
