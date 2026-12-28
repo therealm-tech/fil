@@ -51,7 +51,8 @@ pub struct PullRequest {
     pub state: PullRequestState,
     pub checks: Option<Checks>,
     pub review: Option<Review>,
-    pub conflicts: bool,
+    /// `None` while the forge works it out, as after each merge into the base.
+    pub conflicts: Option<bool>,
 }
 
 #[derive(Debug, thiserror::Error)]

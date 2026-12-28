@@ -122,7 +122,7 @@ impl From<Node> for PullRequest {
             state,
             checks: checks.filter(|_| pending),
             review: review.filter(|_| pending),
-            conflicts: pending && node.conflicts,
+            conflicts: Some(pending && node.conflicts),
         }
     }
 }
@@ -182,7 +182,7 @@ mod tests {
                 state: PullRequestState::Open,
                 checks: Some(Checks::Failing),
                 review: Some(Review::ChangesRequested),
-                conflicts: true,
+                conflicts: Some(true),
             }
         );
     }
@@ -192,7 +192,7 @@ mod tests {
         let merged = read_one(&node("merged", "NOT_OPEN", "RUNNING"));
 
         assert_eq!(merged.state, PullRequestState::Merged);
-        assert_eq!((merged.checks, merged.conflicts), (None, false));
+        assert_eq!((merged.checks, merged.conflicts), (None, Some(false)));
     }
 
     #[test]

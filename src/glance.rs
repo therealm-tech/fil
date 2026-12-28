@@ -34,13 +34,17 @@ fn health(read: Option<&PullRequest>) -> Option<Health> {
         PullRequestState::Draft | PullRequestState::Open => {}
     }
     Some(match read.checks {
-        _ if read.conflicts => Health::Failing,
+        _ if read.conflicts == Some(true) => Health::Failing,
         Some(Checks::Failing) => Health::Failing,
         _ if read.review == Some(Review::ChangesRequested) => Health::Waiting,
         Some(Checks::Pending) => Health::Waiting,
         Some(Checks::Passing) => Health::Passing,
         None => Health::Unknown,
     })
+}
+
+fn is_merged(read: &PullRequest) -> bool {
+    read.state == PullRequestState::Merged
 }
 
 type Read = HashMap<PullRequestUrl, PullRequest>;
@@ -125,7 +129,7 @@ fn urls(opened: &[Opened]) -> Vec<PullRequestUrl> {
 impl<B: Backend, F: Forge> Watch<B, F> {
     /// Runs until the backend turns out to have nowhere to show anything.
     pub async fn run(self) {
-        let mut merged = Read::new();
+        let mut known = Read::new();
         let mut last = Shown::default();
         let mut read_at = None::<Instant>;
         let mut waiting = None;
@@ -149,7 +153,7 @@ impl<B: Backend, F: Forge> Watch<B, F> {
                 Ok(shown) => {
                     let due = read_at.is_none_or(|at| at.elapsed() >= REFRESH);
                     if due || shown != last {
-                        waiting = Some(self.read(&session, &shown, &mut merged).await);
+                        waiting = Some(self.read(&session, &shown, &mut known).await);
                         last = shown;
                         read_at = Some(Instant::now());
                     }
@@ -202,14 +206,14 @@ impl<B: Backend, F: Forge> Watch<B, F> {
         })
     }
 
-    /// `merged` keeps what no longer changes, so that a long-lived topic does not ask for all its
-    /// past each time.
-    async fn read(&self, session: &str, shown: &Shown, merged: &mut Read) -> Glance {
+    /// `known` keeps what was read last. A long-lived topic does not ask again for all it merged, and
+    /// conflicts the forge has yet to work out are taken as they were.
+    async fn read(&self, session: &str, shown: &Shown, known: &mut Read) -> Glance {
         let of_topic_urls = shown.topic.iter().flat_map(|(_, urls)| urls);
         let wanted: HashSet<_> = shown.session.iter().chain(of_topic_urls).collect();
         let wanted: Vec<_> = wanted
             .into_iter()
-            .filter(|url| !merged.contains_key(url))
+            .filter(|url| !known.get(url).is_some_and(is_merged))
             .cloned()
             .collect();
         let mut read = if wanted.is_empty() {
@@ -217,12 +221,14 @@ impl<B: Backend, F: Forge> Watch<B, F> {
         } else {
             self.forge.pull_requests(wanted).await
         };
-        for (url, pull_request) in &read {
-            if pull_request.state == PullRequestState::Merged {
-                merged.insert(url.clone(), pull_request.clone());
+        for (url, pull_request) in &mut read {
+            if pull_request.conflicts.is_none() {
+                pull_request.conflicts = known.get(url).and_then(|known| known.conflicts);
             }
+            known.insert(url.clone(), pull_request.clone());
         }
-        read.extend(merged.clone());
+        let merged = known.iter().filter(|(_, known)| is_merged(known));
+        read.extend(merged.map(|(url, merged)| (url.clone(), merged.clone())));
         Glance {
             session: session.to_owned(),
             pull_requests: of_session(&shown.session, &read),
@@ -256,7 +262,7 @@ mod tests {
             state: PullRequestState::Open,
             checks,
             review: None,
-            conflicts: false,
+            conflicts: Some(false),
         }
     }
 
@@ -313,7 +319,7 @@ mod tests {
     #[test]
     fn passing_checks_do_not_hide_what_holds_a_pull_request() {
         let conflicting = PullRequest {
-            conflicts: true,
+            conflicts: Some(true),
             ..opened(Some(Checks::Passing))
         };
         let disputed = PullRequest {
@@ -461,6 +467,38 @@ mod tests {
         let named = watch.name("s1").await;
 
         assert!(named);
+    }
+
+    #[sqlx::test]
+    async fn conflicts_stay_until_the_forge_says_otherwise(pool: SqlitePool) {
+        let mut answers = [Some(true), None, Some(false)].into_iter();
+        let mut forge = MockForge::new();
+        forge.expect_pull_requests().returning(move |urls| {
+            let read = PullRequest {
+                conflicts: answers.next().unwrap(),
+                ..opened(Some(Checks::Passing))
+            };
+            Box::pin(async move { urls.into_iter().map(|url| (url, read.clone())).collect() })
+        });
+        let watch = Watch {
+            store: Store::from(pool),
+            backend: Arc::new(Detached),
+            forge: Arc::new(forge),
+            caller: caller("s1"),
+        };
+        let shown = Shown {
+            session: vec![url(1)],
+            topic: None,
+        };
+        let mut known = Read::new();
+
+        let mut health = Vec::new();
+        for _ in 0..3 {
+            let glance = watch.read("s1", &shown, &mut known).await;
+            health.push(glance.pull_requests[0].health);
+        }
+
+        assert_eq!(health, [Health::Failing, Health::Failing, Health::Passing]);
     }
 
     #[sqlx::test]
