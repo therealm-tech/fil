@@ -8,7 +8,7 @@ pub fn task<'a>(agent: Option<AgentKind>, title: &'a str, directory: &str) -> Op
         return says_something(title).then_some(title);
     }
     // `π - <directory>`, or `π - <name> - <directory>` once the session has a name.
-    let (_, directory) = directory.rsplit_once('/')?;
+    let (_, directory) = directory.rsplit_once(['/', '\\'])?;
     title
         .strip_prefix("π - ")?
         .strip_suffix(directory)?
