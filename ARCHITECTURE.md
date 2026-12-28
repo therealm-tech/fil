@@ -50,6 +50,7 @@ topic and starts with none.
 | `topic_show` | gives a topic's sessions and pull requests; the calling session's topic by default |
 | `topic_park` | keeps a note on a topic and closes its open sessions |
 | `topic_resume` | gives the note, and reopens the sessions that parking closed |
+| `session_list` | lists the open sessions, those without a topic included |
 | `session_assign` | puts a session, the calling one by default, in an existing topic, and moves it there on screen |
 | `pr_attach` | says which session takes care of a pull request, the calling one by default |
 | `session_start` | opens a session in any directory, and gives it a brief |
@@ -107,6 +108,8 @@ be read has an unknown state: the topic is shown all the same.
   the user is looking at that session. The assignment stands even when the move fails.
 - **A hook records pull requests, not the agent.** An agent forgets to report them, and a sub-agent
   has no reason to. Claude Code gives the hook the session of the user in both cases.
+- **The database holds only sessions that have a topic.** The others are read from the backend when
+  asked for, so any open session can be assigned, from any other, under the title its tab shows.
 - **herdr agents carry a name made from the session id.** herdr learns the id itself from a hook,
   which has not run while the agent asks to trust its directory. The name identifies the session
   meanwhile.

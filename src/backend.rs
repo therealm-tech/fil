@@ -25,6 +25,16 @@ pub enum SessionState {
     Unknown,
 }
 
+/// A session the backend displays, whether fil opened it or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenSession {
+    pub id: String,
+    /// What the user reads on it, when it says anything.
+    pub title: Option<String>,
+    pub directory: String,
+    pub state: SessionState,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Start {
     New,
@@ -59,7 +69,7 @@ pub enum Placed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BackendError {
     #[error(
-        "fil is not set up to open or close sessions: the user picks what displays them with FIL_BACKEND"
+        "fil is not set up to see, open or close sessions: the user picks what displays them with FIL_BACKEND"
     )]
     Unsupported,
     #[error("what displays the sessions does not answer: ask the user whether it is running")]
@@ -77,6 +87,9 @@ pub trait Backend: Send + Sync {
         &self,
         sessions: Vec<String>,
     ) -> impl Future<Output = Outcome<HashMap<String, SessionState>>> + Send;
+
+    /// Every session on display.
+    fn sessions(&self) -> impl Future<Output = Outcome<Vec<OpenSession>>> + Send;
 
     /// Opens a session without taking the user's focus.
     fn open(&self, launch: Launch) -> impl Future<Output = Outcome<Opened>> + Send;
@@ -109,6 +122,10 @@ impl Backend for Detached {
         _sessions: Vec<String>,
     ) -> impl Future<Output = Outcome<HashMap<String, SessionState>>> + Send {
         ready(Ok(HashMap::new()))
+    }
+
+    fn sessions(&self) -> impl Future<Output = Outcome<Vec<OpenSession>>> + Send {
+        ready(Err(BackendError::Unsupported))
     }
 
     fn open(&self, _launch: Launch) -> impl Future<Output = Outcome<Opened>> + Send {

@@ -8,7 +8,9 @@ use rmcp::{Json, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::backend::{Backend, BackendError, Launch, Opened, Placed, SessionState, Start};
+use crate::backend::{
+    Backend, BackendError, Launch, OpenSession, Opened, Placed, SessionState, Start,
+};
 use crate::forge::{Checks, Forge, PullRequestState, Review};
 use crate::pull_request::{InvalidUrl, PullRequestUrl};
 use crate::store::{Session, Store, StoreError, Topic};
@@ -30,6 +32,9 @@ tell the user what the note says, and which sessions need them.
 A pull request opened by a session of a topic, or by its sub-agents, joins the topic by itself. \
 `pr_attach` is for the others: call it as soon as this session takes on a pull request it did not \
 open, such as a bot's, and once for each. Give the user the URL of each one you mention, and what holds it.
+
+To group sessions, find them with `session_list` and assign each one. When the user's words leave a \
+doubt on which sessions they mean, or fit several topics, ask before you move anything.
 
 When this session has no topic and the conversation has taken shape, suggest one in a single line, an \
 existing one if it fits, and let the user decide.";
@@ -57,10 +62,11 @@ struct AssignParams {
     /// The topic the session goes to, replacing the one it had.
     topic: String,
     /// The title of its tab: what the session works on, in two to four words. Never the request to
-    /// assign it. Required the first time a session is assigned.
+    /// assign it. Required for this session the first time; another one keeps the title it has.
     #[serde(default)]
     title: Option<String>,
-    /// The id of another session, as `topic_show` gives it. Leave out for this session.
+    /// The id of another session, as `session_list` or `topic_show` gives it. Leave out for this
+    /// session.
     #[serde(default)]
     session: Option<String>,
 }
@@ -118,6 +124,24 @@ struct StartParams {
 struct SessionParams {
     /// The id of the session, as `topic_show` gives it.
     session: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct SessionList {
+    sessions: Vec<SessionEntry>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct SessionEntry {
+    id: String,
+    /// Absent when the session has not been given a task.
+    title: Option<String>,
+    /// The directory the session started in.
+    directory: String,
+    state: SessionState,
+    topic: Option<String>,
+    /// Whether it is this session.
+    current: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -255,7 +279,9 @@ enum Refusal {
     },
     #[error("this session has no topic: name one. {}", known(.0))]
     NoCurrentTopic(Vec<String>),
-    #[error("no session has the id `{0}`: `topic_show` gives the ids of a topic's sessions")]
+    #[error(
+        "no session has the id `{0}`: `session_list` gives those of the open sessions, and `topic_show` those of a topic"
+    )]
     NoSuchSession(String),
     #[error("this session is new to fil: give a `title` saying what it works on")]
     NoTitle,
@@ -350,6 +376,14 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             .await
             .map(Json)
             .map_err(refused)
+    }
+
+    #[tool(
+        description = "Lists the sessions the user has open, those without a topic included.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn session_list(&self) -> Result<Json<SessionList>, String> {
+        self.open_sessions().await.map(Json).map_err(refused)
     }
 
     #[tool(
@@ -752,6 +786,34 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         }
     }
 
+    async fn open_sessions(&self) -> Result<SessionList, Refusal> {
+        let mut sessions = Vec::new();
+        for open in self.backend.sessions().await? {
+            let known = self.store.session(&open.id).await?;
+            let topic = self.store.topic_of(&open.id).await?;
+            sessions.push(SessionEntry {
+                current: self.caller.session.as_ref() == Some(&open.id),
+                id: open.id,
+                title: known.map(|known| known.title).or(open.title),
+                directory: open.directory,
+                state: open.state,
+                topic: topic.map(|topic| topic.name),
+            });
+        }
+        tracing::debug!(count = sessions.len(), "open sessions listed");
+        Ok(SessionList { sessions })
+    }
+
+    async fn open_session(&self, id: &str) -> Result<OpenSession, Refusal> {
+        let open = match self.backend.sessions().await {
+            Err(BackendError::Unsupported) => Vec::new(),
+            open => open?,
+        };
+        open.into_iter()
+            .find(|open| open.id == id)
+            .ok_or_else(|| Refusal::NoSuchSession(id.to_owned()))
+    }
+
     async fn assign(&self, params: AssignParams) -> Result<Assigned, Refusal> {
         let topic = self.find(&TopicName::parse(&params.topic)?).await?;
         let title = params
@@ -779,7 +841,17 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                 model: None,
                 reopen: false,
             },
-            None => return Err(Refusal::NoSuchSession(id.to_owned())),
+            None => {
+                let open = self.open_session(id).await?;
+                Session {
+                    id: open.id,
+                    topic_id: topic.id,
+                    title: title.or(open.title).ok_or(Refusal::NoTitle)?,
+                    directory: open.directory,
+                    model: None,
+                    reopen: false,
+                }
+            }
         };
         self.store.save_session(&session).await?;
         tracing::info!(session = %session.id, topic = %topic.name, "session assigned");
@@ -1178,6 +1250,64 @@ mod tests {
             .map(|t| (t.name.as_str(), t.pull_requests))
             .collect();
         assert_eq!(counts, [("Docs", 1), ("SBOM", 0)]);
+    }
+
+    fn shows(title: Option<&str>) -> MockBackend {
+        let open = OpenSession {
+            id: "s2".to_owned(),
+            title: title.map(ToOwned::to_owned),
+            directory: "/elsewhere".to_owned(),
+            state: SessionState::Waiting,
+        };
+        let mut backend = in_states(&[]);
+        backend.expect_sessions().returning(move || {
+            let open = open.clone();
+            Box::pin(async { Ok(vec![open]) })
+        });
+        backend
+            .expect_place()
+            .returning(|_, _, _| Box::pin(async { Ok(Placed::WithTopic) }));
+        backend
+    }
+
+    #[sqlx::test]
+    async fn an_open_session_fil_never_saw_joins_a_topic_under_its_own_title(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+
+        let assigned = with_backend(&pool, "s1", shows(Some("shared CI")))
+            .assign(to("SBOM", None, Some("s2")))
+            .await
+            .unwrap();
+
+        let session = &assigned.topic.sessions[0];
+        assert_eq!(
+            (session.title.as_str(), session.directory.as_str()),
+            ("shared CI", "/elsewhere")
+        );
+    }
+
+    #[sqlx::test]
+    async fn an_open_session_without_a_title_needs_one(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+
+        let result = with_backend(&pool, "s1", shows(None))
+            .assign(to("SBOM", None, Some("s2")))
+            .await;
+
+        assert!(matches!(result, Err(Refusal::NoTitle)));
+    }
+
+    #[sqlx::test]
+    async fn lists_open_sessions_with_and_without_a_topic(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        let server = with_backend(&pool, "s1", shows(Some("shared CI")));
+        let before = server.open_sessions().await.unwrap();
+        server.assign(to("SBOM", None, Some("s2"))).await.unwrap();
+
+        let after = server.open_sessions().await.unwrap();
+
+        assert_eq!(before.sessions[0].topic, None);
+        assert_eq!(after.sessions[0].topic.as_deref(), Some("SBOM"));
     }
 
     #[sqlx::test]
