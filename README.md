@@ -79,6 +79,22 @@ And let it know of the pull requests your sessions open, in the `hooks` of
 }
 ```
 
+#### OpenCode and Pi
+
+[OpenCode](https://opencode.ai) and [Pi](https://pi.dev) use the same tools:
+
+```sh
+opencode mcp add fil --env FIL_BACKEND=herdr -- ~/.cargo/bin/fil mcp
+```
+
+```sh
+pi mcp add fil --env FIL_BACKEND=herdr -- ~/.cargo/bin/fil mcp
+```
+
+They read and manage topics, but neither tells fil which session is calling. So their own sessions
+cannot join a topic, and `pr_attach` needs the name of one. The sessions fil opens are Claude Code's,
+whichever agent asks.
+
 ### Configuration
 
 Each variable has a flag of the same purpose, listed by `fil --help`.
