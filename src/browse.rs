@@ -213,6 +213,7 @@ fn color(health: Health) -> Color {
         Health::Failing => Color::Red,
         Health::Waiting => Color::Yellow,
         Health::Passing => Color::Green,
+        Health::Draft => Color::DarkGrey,
         Health::Unknown => Color::Reset,
     }
 }
@@ -374,7 +375,7 @@ mod tests {
             .iter()
             .map(|choice| (choice.name.as_str(), choice.title.as_str()))
             .collect();
-        assert_eq!(offered, [("api#3", "c"), ("api#5", ""), ("api#1", "a")]);
+        assert_eq!(offered, [("api#5", ""), ("api#1", "a"), ("api#3", "c")]);
     }
 
     #[tokio::test]

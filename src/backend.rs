@@ -101,6 +101,8 @@ pub enum Health {
     /// Nothing says how it is doing.
     Unknown,
     Passing,
+    /// Its author still works on it, whatever its checks say.
+    Draft,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

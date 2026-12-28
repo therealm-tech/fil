@@ -27,10 +27,11 @@ const STASH_POLLS: usize = 20;
 /// belongs to a name: each state has its own.
 const TOKEN: &str = "prs";
 const ITEM_TOKENS: [&str; 5] = ["pr1", "pr2", "pr3", "pr4", "pr5"];
-const STATES: [(Health, &str); 4] = [
+const STATES: [(Health, &str); 5] = [
     (Health::Failing, "_failing"),
     (Health::Waiting, "_waiting"),
     (Health::Passing, "_passing"),
+    (Health::Draft, "_draft"),
     (Health::Unknown, ""),
 ];
 const DOT: &str = "•";
@@ -1189,6 +1190,7 @@ mod tests {
                 pull_requests: vec![
                     item("api#1", Health::Failing),
                     item("web#2", Health::Unknown),
+                    item("cli#3", Health::Draft),
                 ],
                 topic: Some((
                     topic("", "SBOM"),
@@ -1204,7 +1206,10 @@ mod tests {
 
         let calls = calls.lock().unwrap();
         assert!(calls[1].starts_with("pane report-metadata p1 "));
-        assert_eq!(set_by(&calls[1]), ["pr1_failing=• api#1", "pr2=• web#2"]);
+        assert_eq!(
+            set_by(&calls[1]),
+            ["pr1_failing=• api#1", "pr2=• web#2", "pr3_draft=• cli#3"]
+        );
         assert!(calls[4].starts_with("workspace report-metadata w-SBOM "));
         assert_eq!(set_by(&calls[4]), ["prs=3 PRs", "prs_failing=• 1"]);
     }
@@ -1226,7 +1231,7 @@ mod tests {
         let cleared = calls[1..]
             .iter()
             .map(|call| call.matches("--clear-token ").count());
-        assert_eq!(cleared.collect::<Vec<_>>(), [TOKENS_PER_REPORT, 4]);
+        assert_eq!(cleared.collect::<Vec<_>>(), [TOKENS_PER_REPORT, 9]);
     }
 
     async fn told(screens: &[&str]) -> (Outcome<Told>, Vec<String>) {

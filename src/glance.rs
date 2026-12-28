@@ -31,7 +31,8 @@ fn health(read: Option<&PullRequest>) -> Option<Health> {
     match read.state {
         PullRequestState::Merged | PullRequestState::Closed => return None,
         PullRequestState::Unknown => return Some(Health::Unknown),
-        PullRequestState::Draft | PullRequestState::Open => {}
+        PullRequestState::Draft => return Some(Health::Draft),
+        PullRequestState::Open => {}
     }
     Some(match read.checks {
         _ if read.conflicts == Some(true) => Health::Failing,
@@ -309,6 +310,29 @@ mod tests {
                 open: 3,
                 failing: 1,
                 waiting: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn a_draft_comes_last_and_only_counts_as_open() {
+        let draft = PullRequest {
+            state: PullRequestState::Draft,
+            ..opened(Some(Checks::Failing))
+        };
+
+        let (session, topic) = shown(vec![draft, opened(Some(Checks::Passing))]);
+
+        assert_eq!(
+            session,
+            [item("r#2", Health::Passing), item("r#1", Health::Draft)]
+        );
+        assert_eq!(
+            topic,
+            Some(Summary {
+                open: 2,
+                failing: 0,
+                waiting: 0,
             })
         );
     }
