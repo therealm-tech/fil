@@ -31,14 +31,13 @@ back days later, from any session.
 ### Prerequisites
 
 - macOS, Linux or Windows.
-- [Claude Code](https://docs.claude.com/en/docs/claude-code).
+- An agent: [Claude Code](#claude-code), [Pi](#pi) or [OpenCode](#opencode).
 - [GitHub CLI](https://cli.github.com) and [GitLab CLI](https://gitlab.com/gitlab-org/cli), for the
   forges you use, signed in, to read the state of pull requests and merge requests. For a GitLab
   other than gitlab.com, sign in with `glab auth login --hostname <host>`: fil ignores
   `GITLAB_TOKEN` there.
-- [herdr](https://herdr.dev), with its integration for each agent you use, to open and close
-  sessions: `herdr integration install claude`, `herdr integration install pi`. Without herdr, fil
-  only keeps track of them.
+- Optionally, [herdr](#herdr), for fil to open and close sessions. Without it, fil only keeps track
+  of them.
 
 ### Installation
 
@@ -77,11 +76,22 @@ mise install
 mise exec -- task install
 ```
 
-The build lands in `~/.cargo/bin`. Then declare fil to Claude Code, for every project, with the path
-you installed it at:
+The build lands in `~/.cargo/bin`.
+
+### Connecting an agent
+
+The commands of this README run the build, `~/.cargo/bin/fil`: replace it with the path you
+installed fil at.
+
+With herdr, take the `mcp add` command of your agent from [Setting up herdr](#setting-up-herdr)
+instead. The rest is the same.
+
+#### Claude Code
+
+Declare fil to [Claude Code](https://docs.claude.com/en/docs/claude-code), for every project:
 
 ```sh
-claude mcp add --scope user fil --env FIL_BACKEND=herdr -- ~/.cargo/bin/fil mcp
+claude mcp add --scope user fil -- ~/.cargo/bin/fil mcp
 ```
 
 And let it know of the pull requests your sessions open, in the `hooks` of
@@ -100,22 +110,20 @@ And let it know of the pull requests your sessions open, in the `hooks` of
 }
 ```
 
+Claude Code tells fil which session is calling, in `CLAUDE_CODE_SESSION_ID`: leave it unset.
+
 #### Pi
 
 [Pi](https://pi.dev) sessions join topics through the
 [fil-pi](https://github.com/therealm-tech/fil-pi) extension, which declares fil to Pi: follow its
-README instead of `pi mcp add`. With herdr's Pi integration, they are listed, parked, reopened with
-their conversation, and get messages, like those of Claude Code. Two things differ:
-
-- `session_start` opens a Claude Code session, whichever agent asks;
-- a message waits until the input box is empty, since Pi cannot set a draft aside.
+README instead of `pi mcp add`.
 
 #### OpenCode
 
-[OpenCode](https://opencode.ai) uses the same tools:
+Declare fil to [OpenCode](https://opencode.ai):
 
 ```sh
-opencode mcp add fil --env FIL_BACKEND=herdr -- ~/.cargo/bin/fil mcp
+opencode mcp add fil -- ~/.cargo/bin/fil mcp
 ```
 
 It reads and manages topics, but does not tell fil which session is calling. So its own sessions
@@ -123,39 +131,98 @@ cannot join a topic, and `pr_attach` needs the name of one.
 
 ### Configuration
 
-Each variable has a flag of the same purpose, listed by `fil --help`, `fil mcp --help` or
-`fil browse --help`.
+Give fil its variables in the command that declares it to the agent, with one `--env` each, or as
+the README of fil-pi says for Pi. Each one has a flag of the same purpose, listed by `fil --help`,
+`fil mcp --help` or `fil browse --help`.
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `FIL_DATABASE` | no | `$XDG_DATA_HOME/fil/fil.db`, or `~/.local/share/fil/fil.db` | SQLite database |
-| `FIL_BACKEND` | no | `none` | What displays the sessions: `herdr`, or `none` |
+| `FIL_BACKEND` | no | `none` | What displays the sessions: `herdr`, see [herdr](#herdr), or `none` |
 | `FIL_SCOPES` | no | — | Directories whose topics are kept apart, see [Scopes](#scopes) |
 | `FIL_LOG_FILTER` | no | `info` | `tracing` filter directive |
 | `FIL_LOG_FORMAT` | no | `text` | `text` or `json`, written to stderr |
-| `CLAUDE_CODE_SESSION_ID` | no | — | Session the calling agent runs in; Claude Code sets it |
-| `HERDR_PANE_ID` | no | — | herdr pane the calling agent runs in; herdr sets it |
-| `HERDR_ACTIVE_PANE_ID` | no | — | herdr pane the user looks at, for `fil browse`; herdr sets it |
 
 #### Scopes
 
 Topics of unrelated work, such as two clients, or work and home, are kept apart by the directory a
-session starts in. Name the directories in `FIL_SCOPES`, as `name=directory`, separated by commas:
+session starts in. Name the directories in `FIL_SCOPES`, as `name=directory`, separated by commas,
+beside the other variables you set:
 
 ```sh
-claude mcp add --scope user fil --env FIL_BACKEND=herdr --env FIL_SCOPES=work=~/work,home=~/personal -- ~/.cargo/bin/fil mcp
+claude mcp add --scope user fil --env FIL_SCOPES=work=~/work,home=~/personal -- ~/.cargo/bin/fil mcp
 ```
 
 A session only sees the topics and sessions of its scope, and cannot join a topic of another. Two
-scopes can each have a topic of the same name, which stay apart in the side bar without showing
-their scope. A name can be given several directories, and the
+scopes can each have a topic of the same name. A name can be given several directories, and the
 closest one wins when they are nested. The directories left out share a scope without a name, and so
 does everything when `FIL_SCOPES` is not set.
 
 The first session of a scope brings in the topics that already existed, when all their sessions
 belong there.
 
-#### Pull requests in the side bar
+### Usage
+
+Ask the agent, in a new session. Listing, opening, closing and messaging sessions
+takes [herdr](#herdr).
+
+- "Create a topic for the SBOM rollout, and put this session in it."
+- "Group my open sessions on the SBOM rollout in that topic."
+- "Which topics do I have?"
+- "Open a session in `~/src/api` to discuss its SBOM."
+- "Where are the pull requests of this topic?"
+- "Tell the other sessions of this topic that the API changed."
+- "Ask the API session which format it returns."
+- "Park this topic."
+- "Back to the SBOM rollout: where was I?"
+
+## herdr
+
+With [herdr](https://herdr.dev), fil lists the open sessions, opens, closes and reopens them, sends
+them messages, and shows their pull requests.
+
+### Setting up herdr
+
+Install the herdr integration of each agent you use.
+
+For Claude Code:
+
+```sh
+herdr integration install claude
+```
+
+For Pi:
+
+```sh
+herdr integration install pi
+```
+
+Then declare fil with `FIL_BACKEND=herdr`. To Claude Code:
+
+```sh
+claude mcp add --scope user fil --env FIL_BACKEND=herdr -- ~/.cargo/bin/fil mcp
+```
+
+To OpenCode:
+
+```sh
+opencode mcp add fil --env FIL_BACKEND=herdr -- ~/.cargo/bin/fil mcp
+```
+
+For Pi, see the README of [fil-pi](https://github.com/therealm-tech/fil-pi).
+
+herdr sets `HERDR_PANE_ID` and `HERDR_ACTIVE_PANE_ID`, which tell fil the pane an agent runs in and
+the one you look at: leave them unset.
+
+### Pi sessions in herdr
+
+They are listed, parked, reopened with their conversation, and get messages, like those of Claude
+Code. Two things differ:
+
+- `session_start` opens a Claude Code session, whichever agent asks;
+- a message waits until the input box is empty, since Pi cannot set a draft aside.
+
+### Pull requests in the side bar
 
 fil gives herdr the pull requests of each session and a summary for each topic. Add them to the rows
 of `~/.config/herdr/config.toml`, in the colours of your choice:
@@ -236,7 +303,10 @@ hides the rows left empty:
 A topic says how many are open, failing and waiting, such as `4 PRs · • 1 · • 2`. A draft
 only counts as open.
 
-#### Pull requests in the browser
+Topics of the same name in two [scopes](#scopes) stay apart in the side bar, without showing their
+scope.
+
+### Pull requests in the browser
 
 `fil browse` opens the pull request of the session on screen. When several are open, it lists them,
 in the order and colours of the side bar. Bind it to a key in `~/.config/herdr/config.toml`:
@@ -253,22 +323,8 @@ description = "open a pull request of the session"
 herdr server reload-config
 ```
 
-The command does not get the variables given to `claude mcp add`: repeat `FIL_DATABASE` there when
-you set it.
-
-### Usage
-
-Ask the agent, in a new session:
-
-- "Create a topic for the SBOM rollout, and put this session in it."
-- "Group my open sessions on the SBOM rollout in that topic."
-- "Which topics do I have?"
-- "Open a session in `~/src/api` to discuss its SBOM."
-- "Where are the pull requests of this topic?"
-- "Tell the other sessions of this topic that the API changed."
-- "Ask the API session which format it returns."
-- "Park this topic."
-- "Back to the SBOM rollout: where was I?"
+The command does not get the variables given to the agent: repeat `FIL_DATABASE` there when you set
+it.
 
 ## Contributing
 
