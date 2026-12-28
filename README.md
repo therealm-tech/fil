@@ -1,6 +1,6 @@
 # fil
 
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/therealm-tech/fil/badge)](https://scorecard.dev/viewer/?uri=github.com/therealm-tech/fil)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/therealm-tech/fil/badge)](https://scorecard.dev/viewer/?uri=github.com/therealm-tech/fil) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18919/badge)](https://www.bestpractices.dev/projects/18919)
 
 Groups coding-agent sessions by topic, driven by the agents themselves over MCP.
 
