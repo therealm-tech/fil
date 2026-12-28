@@ -106,7 +106,8 @@ cannot join a topic, and `pr_attach` needs the name of one.
 
 ### Configuration
 
-Each variable has a flag of the same purpose, listed by `fil --help`.
+Each variable has a flag of the same purpose, listed by `fil --help`, `fil mcp --help` or
+`fil browse --help`.
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |

@@ -9,22 +9,22 @@ key of what displays the sessions.
 
 ```mermaid
 flowchart LR
-  user([user]) -->|talks to| agent1[agent session]
-  user -->|talks to| agent2[agent session]
-  agent1 -->|MCP over stdio| fil1[fil mcp]
-  agent2 -->|MCP over stdio| fil2[fil mcp]
-  fil1 -->|reads and writes| db[(SQLite)]
-  fil2 -->|reads and writes| db
-  fil1 -->|opens, closes, reads states| backend[backend]
-  fil2 -->|opens, closes, reads states| backend
-  backend -->|runs its command| herdr[herdr]
-  agent1 -.->|after each command| hook[fil hook]
-  hook -->|records opened pull requests| db
-  fil1 -->|reads pull requests with gh and glab| forges[GitHub, GitLab]
-  user -.->|presses a key| browse[fil browse]
-  browse -->|reads pull requests of the session| db
-  browse -->|asks which session is on screen| backend
-  browse -->|reads which are open| forges
+  user(["user"]) -->|"talks to"| agent1["agent session"]
+  user -->|"talks to"| agent2["agent session"]
+  agent1 -->|"MCP over stdio"| fil1["fil mcp"]
+  agent2 -->|"MCP over stdio"| fil2["fil mcp"]
+  fil1 -->|"reads and writes"| db[("SQLite")]
+  fil2 -->|"reads and writes"| db
+  fil1 -->|"opens, closes, reads states"| backend["backend"]
+  fil2 -->|"opens, closes, reads states"| backend
+  backend -->|"runs its command"| herdr["herdr"]
+  agent1 -.->|"after each command"| hook["fil hook"]
+  hook -->|"records opened pull requests"| db
+  fil1 -->|"reads pull requests with gh and glab"| forges["GitHub, GitLab"]
+  user -.->|"presses a key"| browse["fil browse"]
+  browse -->|"reads pull requests of the session"| db
+  browse -->|"asks which session is on screen"| backend
+  browse -->|"reads which are open"| forges
 ```
 
 ## Components
@@ -182,8 +182,9 @@ be read has an unknown state: the topic is shown all the same.
 
 ## Invariants and constraints
 
-- Topic names are unique, whatever the case of their ASCII letters.
-- A session is known only once it was assigned, by itself. An id fil never saw is refused.
+- Topic names are unique in a scope, whatever the case of their ASCII letters.
+- A session is known only once it was assigned. An id that is neither known nor that of an open
+  session is refused.
 - Opening the database, migrations included, happens one process at a time, under a file lock next
   to it. SQLite alone lets two processes that open a new database at once fail each other.
 - Logs go to stderr: stdout carries the protocol.
