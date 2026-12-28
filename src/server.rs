@@ -28,7 +28,8 @@ what was done, what is left, what was being decided. One they get back to goes t
 tell the user what the note says, and which sessions need them.
 
 A pull request opened by a session of a topic, or by its sub-agents, joins the topic by itself. \
-`pr_attach` is for the others. Give the user the URL of each one you mention, and what holds it.
+`pr_attach` is for the others: call it as soon as this session takes on a pull request it did not \
+open, such as a bot's, and once for each. Give the user the URL of each one you mention, and what holds it.
 
 When this session has no topic and the conversation has taken shape, suggest one in a single line, an \
 existing one if it fits, and let the user decide.";
@@ -69,7 +70,11 @@ struct AssignParams {
 struct AttachParams {
     /// The URL of the pull request, or of the GitLab merge request.
     url: String,
-    /// The topic it goes to, replacing the one it had. Leave out for the topic of this session.
+    /// The id of the session that takes care of it, as `topic_show` gives it. Leave out for this
+    /// session.
+    #[serde(default)]
+    session: Option<String>,
+    /// The topic it goes to, replacing the one it had. Leave out for the topic of the session.
     #[serde(default)]
     topic: Option<String>,
 }
@@ -221,7 +226,7 @@ struct PullRequestView {
     review: Option<Review>,
     /// Whether it conflicts with the branch it merges into.
     conflicts: bool,
-    /// The id of the session that opened it, if known.
+    /// The id of the session of the topic that opened it or took it on, if any.
     session: Option<String>,
 }
 
@@ -262,6 +267,8 @@ enum Refusal {
     NoSuchDirectory(String),
     #[error("nothing was closed: {} still busy. Tell the user, who decides", .0.join(", "))]
     Busy(Vec<String>),
+    #[error("this session is not in the topic `{0}`: leave one of the two out")]
+    OtherTopic(String),
     #[error("the session is already open")]
     AlreadyOpen,
     #[error(
@@ -361,7 +368,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 
     #[tool(
-        description = "Puts a pull request in a topic, for one that did not join it by itself.",
+        description = "Says which session takes care of a pull request that did not join a topic by itself, this session by default, and puts it in the topic of that session.",
         annotations(
             destructive_hint = false,
             idempotent_hint = true,
@@ -497,8 +504,25 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
 
     async fn attach(&self, params: &AttachParams) -> Result<TopicView, Refusal> {
         let url = PullRequestUrl::parse(&params.url)?;
-        let topic = self.named_or_current(params.topic.as_deref()).await?;
-        self.store.attach(&url, &topic).await?;
+        if let Some(id) = &params.session
+            && self.store.session(id).await?.is_none()
+        {
+            return Err(Refusal::NoSuchSession(id.clone()));
+        }
+        let session = params.session.as_ref().or(self.caller.session.as_ref());
+        let of_session = match session {
+            Some(id) => self.store.topic_of(id).await?,
+            None => None,
+        };
+        let topic = match (&params.topic, &of_session) {
+            (None, Some(topic)) => topic.clone(),
+            (name, _) => self.named_or_current(name.as_deref()).await?,
+        };
+        match session.filter(|_| of_session.is_some_and(|of| of.id == topic.id)) {
+            Some(session) => self.store.hand_over(&url, session).await?,
+            None if params.session.is_some() => return Err(Refusal::OtherTopic(topic.name)),
+            None => self.store.attach(&url, &topic).await?,
+        }
         tracing::info!(%url, topic = %topic.name, "pull request attached");
         self.view(topic).await
     }
@@ -802,8 +826,10 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     async fn view(&self, topic: Topic) -> Result<TopicView, Refusal> {
         let sessions = self.store.sessions(&topic).await?;
         let ids = sessions.iter().map(|session| session.id.clone()).collect();
-        let (states, pull_requests) =
-            tokio::join!(self.backend.states(ids), self.pull_requests(&topic));
+        let (states, pull_requests) = tokio::join!(
+            self.backend.states(ids),
+            self.pull_requests(&topic, &sessions)
+        );
         let (states, pull_requests) = (states?, pull_requests?);
         tracing::debug!(topic = %topic.name, sessions = sessions.len(), open = states.len(), "topic read");
         Ok(TopicView {
@@ -827,7 +853,11 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         })
     }
 
-    async fn pull_requests(&self, topic: &Topic) -> Result<Vec<PullRequestView>, Refusal> {
+    async fn pull_requests(
+        &self,
+        topic: &Topic,
+        sessions: &[Session],
+    ) -> Result<Vec<PullRequestView>, Refusal> {
         let opened = self.store.pull_requests(topic).await?;
         if opened.is_empty() {
             return Ok(Vec::new());
@@ -860,7 +890,9 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                     review: read.as_ref().and_then(|read| read.review),
                     conflicts: read.as_ref().is_some_and(|read| read.conflicts),
                     title: read.map(|read| read.title),
-                    session: opened.session_id,
+                    session: opened
+                        .session_id
+                        .filter(|id| sessions.iter().any(|session| session.id == *id)),
                 }
             })
             .collect())
@@ -1011,6 +1043,7 @@ mod tests {
     fn attach(url: &PullRequestUrl, topic: Option<&str>) -> AttachParams {
         AttachParams {
             url: url.to_string(),
+            session: None,
             topic: topic.map(ToOwned::to_owned),
         }
     }
@@ -1077,6 +1110,51 @@ mod tests {
 
         let list = server(&pool, "s1").list().await.unwrap();
         assert_eq!(list.topics[0].pull_requests, 1);
+    }
+
+    #[sqlx::test]
+    async fn a_session_takes_on_a_pull_request_it_did_not_open(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        assigned(&pool, "s1", "SBOM").await;
+
+        let view = with_forge(&pool, unreachable())
+            .attach(&attach(&url(1), None))
+            .await
+            .unwrap();
+
+        assert_eq!(view.pull_requests[0].session.as_deref(), Some("s1"));
+    }
+
+    #[sqlx::test]
+    async fn a_pull_request_is_handed_to_another_session(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        assigned(&pool, "s1", "SBOM").await;
+        assigned(&pool, "s2", "SBOM").await;
+        let server = with_forge(&pool, unreachable());
+        server.attach(&attach(&url(1), None)).await.unwrap();
+        let to_other = AttachParams {
+            session: Some("s2".to_owned()),
+            ..attach(&url(1), None)
+        };
+
+        let view = server.attach(&to_other).await.unwrap();
+
+        assert_eq!(view.pull_requests[0].session.as_deref(), Some("s2"));
+    }
+
+    #[sqlx::test]
+    async fn refuses_a_session_that_is_not_in_the_named_topic(pool: SqlitePool) {
+        topic(&pool, "Docs").await;
+        topic(&pool, "SBOM").await;
+        assigned(&pool, "s2", "SBOM").await;
+        let params = AttachParams {
+            session: Some("s2".to_owned()),
+            ..attach(&url(1), Some("Docs"))
+        };
+
+        let result = server(&pool, "s1").attach(&params).await;
+
+        assert!(matches!(result, Err(Refusal::OtherTopic(topic)) if topic == "Docs"));
     }
 
     #[sqlx::test]

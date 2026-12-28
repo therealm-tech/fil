@@ -51,7 +51,7 @@ topic and starts with none.
 | `topic_park` | keeps a note on a topic and closes its open sessions |
 | `topic_resume` | gives the note, and reopens the sessions that parking closed |
 | `session_assign` | puts a session, the calling one by default, in an existing topic, and moves it there on screen |
-| `pr_attach` | puts a pull request in a topic, the calling session's by default |
+| `pr_attach` | says which session takes care of a pull request, the calling one by default |
 | `session_start` | opens a session in any directory, and gives it a brief |
 | `session_resume` | reopens one closed session |
 
@@ -78,8 +78,9 @@ never answers: it reports that the user is needed, and a new session gets its br
 ## Pull requests
 
 A pull request belongs to the session that opened it, and so to the topic of that session. It is
-recorded even while the session has no topic, and follows it into one. `pr_attach` puts it in a
-topic of its own, which then wins.
+recorded even while the session has no topic, and follows it into one. One that a session did not
+open, such as a bot's, is handed to it with `pr_attach`. Attached to a topic from a session outside
+it, a pull request belongs to the topic alone.
 
 Only the URL is stored. The rest is read each time a topic is shown, and a pull request that cannot
 be read has an unknown state: the topic is shown all the same.

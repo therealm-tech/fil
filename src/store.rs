@@ -44,7 +44,7 @@ pub struct TopicSummary {
 #[derive(Debug, PartialEq, Eq, FromRow)]
 pub struct Opened {
     pub url: String,
-    /// The session that opened it, when fil saw it happen.
+    /// The session that opened it, or took it on.
     pub session_id: Option<String>,
 }
 
@@ -192,7 +192,20 @@ impl Store {
         Ok(())
     }
 
-    /// Puts a pull request in a topic, whatever the topic of the session that opened it.
+    /// Hands a pull request to a session, whose topic it follows from then on.
+    pub async fn hand_over(&self, url: &PullRequestUrl, session: &str) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO pull_requests (url, session_id) VALUES (?, ?) \
+             ON CONFLICT (url) DO UPDATE SET session_id = excluded.session_id, topic_id = NULL",
+        )
+        .bind(url.as_str())
+        .bind(session)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Puts a pull request in a topic, whatever the topic of the session it belongs to.
     pub async fn attach(&self, url: &PullRequestUrl, topic: &Topic) -> Result<(), StoreError> {
         sqlx::query(
             "INSERT INTO pull_requests (url, topic_id) VALUES (?, ?) \
