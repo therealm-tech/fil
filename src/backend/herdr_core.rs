@@ -171,7 +171,7 @@ impl<C: Core> HerdrCore<C> {
         }
     }
 
-    /// Records which session the terminal runs, as Claude Code tells its hooks.
+    /// Records which session the terminal runs, as its agent tells the hook.
     pub async fn started(&self, session: &str) -> Outcome<()> {
         let Some(address) = &self.terminal else {
             return Ok(());
