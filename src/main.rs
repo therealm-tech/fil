@@ -14,7 +14,6 @@ use std::path::Path;
 
 use clap::Parser;
 use rmcp::ServiceExt;
-use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
 use crate::backend::herdr::Herdr;
@@ -81,13 +80,28 @@ async fn serve_mcp(
         tokio::spawn(watch.run());
     }
     let service = server.serve(rmcp::transport::stdio()).await?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
         reason = service.waiting() => tracing::debug!(reason = ?reason?, "client gone"),
-        _ = interrupt.recv() => tracing::debug!("interrupted"),
-        _ = terminate.recv() => tracing::debug!("terminated"),
+        signal = shutdown_signal() => tracing::debug!(signal = signal?, "stopped"),
     }
     // tokio reads stdin on a blocking thread that a runtime shutdown would wait for.
     std::process::exit(0)
+}
+
+#[cfg(unix)]
+async fn shutdown_signal() -> std::io::Result<&'static str> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(tokio::select! {
+        _ = interrupt.recv() => "interrupt",
+        _ = terminate.recv() => "terminate",
+    })
+}
+
+#[cfg(not(unix))]
+async fn shutdown_signal() -> std::io::Result<&'static str> {
+    tokio::signal::ctrl_c().await?;
+    Ok("interrupt")
 }

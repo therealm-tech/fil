@@ -38,6 +38,11 @@ tasks:
     cmds:
       - cargo llvm-cov report
 
+  build:
+    desc: Build the release binary
+    cmds:
+      - cargo build --release --locked {{.CLI_ARGS}}
+
   install:
     desc: Build fil and install it in Cargo's bin directory
     cmds:

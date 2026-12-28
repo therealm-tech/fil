@@ -1,0 +1,4 @@
+# Windows checkouts would otherwise turn LF into CRLF, and with it change the
+# checksums of the migrations that sqlx embeds: a binary built there would
+# refuse the database of one built elsewhere.
+* text=auto eol=lf
