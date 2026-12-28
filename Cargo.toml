@@ -1,6 +1,6 @@
 [package]
 name = "fil"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Groups coding-agent sessions by topic, driven by the agents over MCP"
 repository = "https://github.com/therealm-tech/fil"
