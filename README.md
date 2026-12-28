@@ -35,8 +35,9 @@ back days later, from any session.
   forges you use, signed in, to read the state of pull requests and merge requests. For a GitLab
   other than gitlab.com, sign in with `glab auth login --hostname <host>`: fil ignores
   `GITLAB_TOKEN` there.
-- [herdr](https://herdr.dev), with its Claude Code integration, to open and close sessions. Without
-  it, fil only keeps track of them.
+- [herdr](https://herdr.dev), with its integration for each agent you use, to open and close
+  sessions: `herdr integration install claude`, `herdr integration install pi`. Without herdr, fil
+  only keeps track of them.
 
 ### Installation
 
@@ -82,21 +83,26 @@ And let it know of the pull requests your sessions open, in the `hooks` of
 }
 ```
 
-#### OpenCode and Pi
+#### Pi
 
-[OpenCode](https://opencode.ai) and [Pi](https://pi.dev) use the same tools:
+[Pi](https://pi.dev) sessions join topics through the
+[fil-pi](https://github.com/therealm-tech/fil-pi) extension, which declares fil to Pi: follow its
+README instead of `pi mcp add`. With herdr's Pi integration, they are listed, parked, reopened with
+their conversation, and get messages, like those of Claude Code. Two things differ:
+
+- `session_start` opens a Claude Code session, whichever agent asks;
+- a message waits until the input box is empty, since Pi cannot set a draft aside.
+
+#### OpenCode
+
+[OpenCode](https://opencode.ai) uses the same tools:
 
 ```sh
 opencode mcp add fil --env FIL_BACKEND=herdr -- ~/.cargo/bin/fil mcp
 ```
 
-```sh
-pi mcp add fil --env FIL_BACKEND=herdr -- ~/.cargo/bin/fil mcp
-```
-
-They read and manage topics, but neither tells fil which session is calling. So their own sessions
-cannot join a topic, and `pr_attach` needs the name of one. The sessions fil opens are Claude Code's,
-whichever agent asks.
+It reads and manages topics, but does not tell fil which session is calling. So its own sessions
+cannot join a topic, and `pr_attach` needs the name of one.
 
 ### Configuration
 

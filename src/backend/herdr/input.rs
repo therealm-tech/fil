@@ -1,20 +1,50 @@
-//! What stands in the input box of Claude Code, read from the screen: nothing else tells whether the
+//! What stands in the input box of an agent, read from the screen: nothing else tells whether the
 //! user is writing.
+
+use crate::backend::AgentKind;
 
 const RESET: &str = "\u{1b}[0m";
 const DIM: &str = "\u{1b}[2m";
+const INVERSE: &str = "\u{1b}[7m";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {
     Empty,
     /// Text that Claude Code can stash, and gives back after the next message.
     Draft,
-    /// Something that would not come back by itself, such as a shell command.
+    /// Something that would not come back by itself, such as a shell command, or any draft in Pi.
     Other,
 }
 
 /// `screen` is the visible part of the pane, with its styles.
-pub fn read(screen: &str) -> Input {
+pub fn read(agent: AgentKind, screen: &str) -> Input {
+    match agent {
+        AgentKind::ClaudeCode => read_claude_code(screen),
+        AgentKind::Pi => read_pi(screen),
+    }
+}
+
+/// Pi has no sign before what is written. Its box is between the last two rules, and shows a cursor
+/// of its own, which a dialog in place of the box does not.
+fn read_pi(screen: &str) -> Input {
+    let lines: Vec<_> = screen.lines().collect();
+    // The upper rule holds words while the agent works, or when the draft is longer than the box.
+    let mut rules = (0..lines.len())
+        .rev()
+        .filter(|at| plain(lines[*at]).starts_with("──"));
+    let (Some(bottom), Some(top)) = (rules.next(), rules.next()) else {
+        return Input::Other;
+    };
+    let written = &lines[top + 1..bottom];
+    let blank = written.iter().all(|line| plain(line).trim().is_empty());
+    if blank && written.iter().any(|line| line.contains(INVERSE)) {
+        Input::Empty
+    } else {
+        Input::Other
+    }
+}
+
+fn read_claude_code(screen: &str) -> Input {
     let lines: Vec<_> = screen.lines().map(str::trim_end).collect();
     let is_rule = |line: &str| line.contains("────");
     // The box is between two rules. Messages already sent start with the same sign, without a rule.
@@ -79,7 +109,7 @@ mod tests {
             let screen =
                 format!("❯ a message already sent\n⏺ OK\n{RULE}\n{input}\n{RULE}\n  status");
 
-            let read = read(&screen);
+            let read = read(AgentKind::ClaudeCode, &screen);
 
             assert_eq!(read, expected, "{input}");
         }
@@ -87,7 +117,48 @@ mod tests {
 
     #[test]
     fn a_screen_without_an_input_box_is_not_an_empty_one() {
-        let read = read("❯ a message already sent\n⏺ OK");
+        let read = read(AgentKind::ClaudeCode, "❯ a message already sent\n⏺ OK");
+
+        assert_eq!(read, Input::Other);
+    }
+
+    const PI_RULE: &str = "\u{1b}[0m\u{1b}[2m──────────\u{1b}[0m";
+    const PI_CURSOR: &str = "\u{1b}[0m\u{1b}[7m \u{1b}[0m";
+
+    #[test]
+    fn an_empty_box_of_pi_is_free_even_while_it_works() {
+        let working = "\u{1b}[0m\u{1b}[2m── ⠼\u{1b}[0m \u{1b}[0m\u{1b}[2mWorking ────\u{1b}[0m";
+        for top in [PI_RULE, working] {
+            let screen = format!(" OK\n{top}\n{PI_CURSOR}\n{PI_RULE}\n/work\n1.2%/128k");
+
+            let read = read(AgentKind::Pi, &screen);
+
+            assert_eq!(read, Input::Empty, "{top}");
+        }
+    }
+
+    #[test]
+    fn what_stands_in_the_box_of_pi_cannot_be_set_aside() {
+        let cases = [
+            format!("my draft{PI_CURSOR}"),
+            format!("my draft\n{PI_CURSOR}"),
+            "\u{1b}[0m\u{1b}[7mm\u{1b}[0my draft".to_owned(),
+            format!("!ls{PI_CURSOR}"),
+            " Trust project folder?\n → Trust\n   Do not trust".to_owned(),
+            String::new(),
+        ];
+        for input in cases {
+            let screen = format!(" OK\n{PI_RULE}\n{input}\n{PI_RULE}\n/work\n1.2%/128k");
+
+            let read = read(AgentKind::Pi, &screen);
+
+            assert_eq!(read, Input::Other, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_screen_without_the_box_of_pi_is_not_an_empty_one() {
+        let read = read(AgentKind::Pi, &format!(" OK\n{PI_RULE}\n{PI_CURSOR}"));
 
         assert_eq!(read, Input::Other);
     }

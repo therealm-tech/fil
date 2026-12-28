@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 
 use self::input::Input;
 use super::{
-    Backend, BackendError, Glance, Health, Launch, OpenSession, Opened, Outcome, Placed,
+    AgentKind, Backend, BackendError, Glance, Health, Launch, OpenSession, Opened, Outcome, Placed,
     SessionState, Start, Told,
 };
 
@@ -162,17 +162,68 @@ struct Tab {
 
 #[derive(Deserialize)]
 struct AgentSession {
+    #[serde(default)]
+    kind: Reference,
     value: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reference {
+    /// The file that holds the conversation, which is what Pi tells herdr.
+    Path,
+    #[default]
+    #[serde(other)]
+    Id,
+}
+
+impl AgentSession {
+    fn id(&self) -> Option<&str> {
+        match self.kind {
+            Reference::Id => Some(&self.value),
+            // Pi names it `<date>_<id>.jsonl`.
+            Reference::Path => {
+                let (_, name) = self.value.rsplit_once('/')?;
+                let (_, id) = name.strip_suffix(".jsonl")?.split_once('_')?;
+                Some(id)
+            }
+        }
+    }
+}
+
+fn kind(agent: AgentKind) -> &'static str {
+    match agent {
+        AgentKind::ClaudeCode => "claude",
+        AgentKind::Pi => "pi",
+    }
 }
 
 impl Agent {
     /// herdr learns a session's id from a hook, so not while the agent asks to trust its directory,
     /// nor always after. The name is what identifies the sessions fil opened meanwhile.
     fn runs(&self, session: &str) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|known| known.value == session)
+        self.session.as_ref().and_then(AgentSession::id) == Some(session)
             || self.name.as_deref() == Some(&agent_name(session))
+    }
+
+    fn agent(&self) -> Option<AgentKind> {
+        [AgentKind::ClaudeCode, AgentKind::Pi]
+            .into_iter()
+            .find(|agent| self.kind.as_deref() == Some(kind(*agent)))
+    }
+
+    /// What the agent says it works on.
+    fn task(&self) -> Option<&str> {
+        let title = self.title.as_deref()?;
+        if self.agent() != Some(AgentKind::Pi) {
+            return says_something(title).then_some(title);
+        }
+        // `π - <directory>`, or `π - <name> - <directory>` once the session has a name.
+        let (_, directory) = self.cwd.rsplit_once('/')?;
+        title
+            .strip_prefix("π - ")?
+            .strip_suffix(directory)?
+            .strip_suffix(" - ")
     }
 
     fn state(&self) -> SessionState {
@@ -194,8 +245,7 @@ fn agent_name(session: &str) -> String {
 }
 
 /// herdr numbers a tab nobody named, and Claude Code goes by its own name until its first task.
-#[allow(clippy::ptr_arg)] // `Option<String>::filter` hands a `&String` over.
-fn says_something(title: &String) -> bool {
+fn says_something(title: &str) -> bool {
     !title.chars().all(|c| c.is_ascii_digit()) && title != "Claude Code"
 }
 
@@ -245,12 +295,11 @@ impl<C: Cli> Herdr<C> {
         Ok(read::<Agents>(result)?.agents)
     }
 
-    async fn pane_of(&self, session: &str) -> Outcome<String> {
+    async fn running(&self, session: &str) -> Outcome<Agent> {
         self.agents()
             .await?
             .into_iter()
             .find(|agent| agent.runs(session))
-            .map(|agent| agent.pane_id)
             .ok_or_else(|| {
                 tracing::warn!(session, "no herdr agent runs the session");
                 BackendError::Failed
@@ -268,7 +317,7 @@ impl<C: Cli> Herdr<C> {
             .map(ToOwned::to_owned))
     }
 
-    async fn input(&self, pane: &str) -> Outcome<Input> {
+    async fn input(&self, agent: AgentKind, pane: &str) -> Outcome<Input> {
         let args = [
             "pane", "read", pane, "--source", "visible", "--format", "ansi",
         ];
@@ -277,14 +326,14 @@ impl<C: Cli> Herdr<C> {
             .text(args.map(ToOwned::to_owned).to_vec())
             .await
             .map_err(translate)?;
-        let input = input::read(&screen);
+        let input = input::read(agent, &screen);
         tracing::debug!(pane, ?input, "input box read");
         Ok(input)
     }
 
     /// Whether the input box is free, once the draft it held is set aside.
-    async fn clear_input(&self, pane: &str) -> Outcome<bool> {
-        match self.input(pane).await? {
+    async fn clear_input(&self, agent: AgentKind, pane: &str) -> Outcome<bool> {
+        match self.input(agent, pane).await? {
             Input::Empty => return Ok(true),
             Input::Other => return Ok(false),
             Input::Draft => {}
@@ -293,7 +342,7 @@ impl<C: Cli> Herdr<C> {
             .await
             .map_err(translate)?;
         for _ in 0..STASH_POLLS {
-            if self.input(pane).await? == Input::Empty {
+            if self.input(agent, pane).await? == Input::Empty {
                 return Ok(true);
             }
             tokio::time::sleep(STASH_POLL).await;
@@ -418,20 +467,20 @@ impl<C: Cli> Backend for Herdr<C> {
         let tabs = read::<Tabs>(tabs.map_err(translate)?)?.tabs;
         Ok(agents?
             .into_iter()
-            .filter(|agent| agent.kind.as_deref() == Some("claude"))
             .filter_map(|agent| {
-                let state = agent.state();
                 let label = tabs
                     .iter()
                     .find(|tab| tab.tab_id == agent.tab_id)
-                    .map(|tab| tab.label.clone());
+                    .map(|tab| tab.label.as_str());
                 Some(OpenSession {
-                    id: agent.session?.value,
+                    id: agent.session.as_ref()?.id()?.to_owned(),
+                    agent: agent.agent()?,
                     title: label
-                        .filter(says_something)
-                        .or(agent.title.filter(says_something)),
+                        .filter(|label| says_something(label))
+                        .or(agent.task())
+                        .map(ToOwned::to_owned),
+                    state: agent.state(),
                     directory: agent.cwd,
-                    state,
                 })
             })
             .collect())
@@ -440,16 +489,18 @@ impl<C: Cli> Backend for Herdr<C> {
     async fn open(&self, launch: Launch) -> Outcome<Opened> {
         let pane = self.new_pane(&launch).await?;
         let name = agent_name(&launch.session);
-        let session = match launch.start {
-            Start::New => "--session-id",
-            Start::Resume => "--resume",
+        let session = match (launch.agent, launch.start) {
+            // Pi creates the conversation it does not find. `--session` would refuse a session closed
+            // before its first message, which Pi does not save.
+            (AgentKind::ClaudeCode, Start::New) | (AgentKind::Pi, _) => "--session-id",
+            (AgentKind::ClaudeCode, Start::Resume) => "--resume",
         };
         let mut args = vec![
             "agent",
             "start",
             &name,
             "--kind",
-            "claude",
+            kind(launch.agent),
             "--pane",
             &pane,
             "--timeout",
@@ -462,6 +513,13 @@ impl<C: Cli> Backend for Herdr<C> {
             args.extend(["--model", model]);
         }
         match self.run(&args).await {
+            // herdr takes Pi for ready while it asks whether to trust the directory.
+            Ok(_)
+                if launch.agent == AgentKind::Pi
+                    && self.input(launch.agent, &pane).await == Ok(Input::Other) =>
+            {
+                Ok(Opened::NeedsUser)
+            }
             Ok(_) => Ok(Opened::Ready),
             Err(refusal) if refusal.code == "agent_not_ready" => Ok(Opened::NeedsUser),
             Err(refusal) => {
@@ -524,7 +582,7 @@ impl<C: Cli> Backend for Herdr<C> {
     }
 
     async fn settled(&self, session: String) -> Outcome<()> {
-        let pane = self.pane_of(&session).await?;
+        let pane = self.running(&session).await?.pane_id;
         self.run(&["agent", "wait", &pane, "--until", "idle", "--until", "done"])
             .await
             .map_err(translate)?;
@@ -532,18 +590,20 @@ impl<C: Cli> Backend for Herdr<C> {
     }
 
     async fn tell(&self, session: String, message: String) -> Outcome<Told> {
-        let pane = self.pane_of(&session).await?;
-        if !self.clear_input(&pane).await? {
+        let agent = self.running(&session).await?;
+        let pane = &agent.pane_id;
+        let kind = agent.agent().unwrap_or(AgentKind::ClaudeCode);
+        if !self.clear_input(kind, pane).await? {
             return Ok(Told::UserWriting);
         }
-        self.run(&["agent", "prompt", &pane, &as_argument(message)])
+        self.run(&["agent", "prompt", pane, &as_argument(message)])
             .await
             .map_err(translate)?;
         Ok(Told::Delivered)
     }
 
     async fn send(&self, session: String, message: String) -> Outcome<()> {
-        let pane = self.pane_of(&session).await?;
+        let pane = self.running(&session).await?.pane_id;
         let message = as_argument(message);
         self.run(&[
             "agent",
@@ -602,7 +662,7 @@ impl<C: Cli> Backend for Herdr<C> {
     }
 
     async fn close(&self, session: String) -> Outcome<()> {
-        let pane = self.pane_of(&session).await?;
+        let pane = self.running(&session).await?.pane_id;
         self.run(&["pane", "close", &pane])
             .await
             .map_err(translate)?;
@@ -643,6 +703,7 @@ mod tests {
     fn launch() -> Launch {
         Launch {
             session: ID.to_owned(),
+            agent: AgentKind::ClaudeCode,
             topic: Some("SBOM".to_owned()),
             title: "shared CI".to_owned(),
             directory: "/work".to_owned(),
@@ -804,6 +865,7 @@ mod tests {
                 sessions,
                 [OpenSession {
                     id: ID.to_owned(),
+                    agent: AgentKind::ClaudeCode,
                     title: Some(expected.to_owned()),
                     directory: "/work".to_owned(),
                     state: SessionState::Waiting,
@@ -811,6 +873,129 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    const PI_FREE: &str = "────\n\u{1b}[7m \u{1b}[0m\n────\n/work";
+
+    /// The path is what Pi tells herdr, and holds the id.
+    fn pi_agent(title: &str) -> Value {
+        let mut listed = agent("idle", None, None);
+        listed["agents"][0]["agent"] = json!("pi");
+        listed["agents"][0]["terminal_title_stripped"] = json!(title);
+        listed["agents"][0]["agent_session"] = json!({
+            "kind": "path",
+            "value": format!("/pi/sessions/--work--/2026-12-28T10-04-45-021Z_{ID}.jsonl"),
+        });
+        listed
+    }
+
+    fn herdr_showing(
+        screen: &'static str,
+        answers: Vec<(&'static str, Result<Value, Refusal>)>,
+    ) -> (Herdr<MockCli>, Calls) {
+        let (mut herdr, calls) = herdr(answers);
+        herdr
+            .cli
+            .expect_text()
+            .returning(move |_| Box::pin(async move { Ok(screen.to_owned()) }));
+        (herdr, calls)
+    }
+
+    async fn pi_opened_on(screen: &'static str) -> (Outcome<Opened>, Vec<String>) {
+        let (herdr, calls) = herdr_showing(
+            screen,
+            vec![
+                ("workspace list", Ok(workspaces(&["SBOM"]))),
+                ("tab create", Ok(created())),
+            ],
+        );
+        let pi = Launch {
+            agent: AgentKind::Pi,
+            ..launch()
+        };
+        let opened = herdr.open(pi).await;
+        let calls = calls.lock().unwrap().clone();
+        (opened, calls)
+    }
+
+    #[tokio::test]
+    async fn reopens_a_pi_session_with_pi_and_its_conversation() {
+        let (opened, calls) = pi_opened_on(PI_FREE).await;
+
+        assert_eq!(opened, Ok(Opened::Ready));
+        assert_eq!(
+            calls[2],
+            format!("agent start {NAME} --kind pi --pane p9 --timeout 60000 -- --session-id {ID}")
+        );
+    }
+
+    #[tokio::test]
+    async fn pi_asking_to_trust_its_directory_needs_the_user() {
+        let (opened, _) = pi_opened_on("────\n Trust project folder?\n → Trust\n────").await;
+
+        assert_eq!(opened, Ok(Opened::NeedsUser));
+    }
+
+    #[tokio::test]
+    async fn lists_a_pi_session_by_the_name_it_was_given() {
+        let cases = [
+            ("π - work", None),
+            ("π - Fix - CI - work", Some("Fix - CI")),
+        ];
+        for (title, expected) in cases {
+            let tabs = json!({"tabs": [{"tab_id": "t1", "label": "3"}]});
+            let (herdr, _) = herdr(vec![
+                ("agent list", Ok(pi_agent(title))),
+                ("tab list", Ok(tabs)),
+            ]);
+
+            let sessions = herdr.sessions().await.unwrap();
+
+            assert_eq!(
+                sessions,
+                [OpenSession {
+                    id: ID.to_owned(),
+                    agent: AgentKind::Pi,
+                    title: expected.map(ToOwned::to_owned),
+                    directory: "/work".to_owned(),
+                    state: SessionState::Waiting,
+                }],
+                "{title}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_the_state_of_a_pi_session() {
+        let (herdr, _) = herdr(vec![("agent list", Ok(pi_agent("π - work")))]);
+
+        let states = herdr.states(vec![ID.to_owned()]).await.unwrap();
+
+        assert_eq!(states[ID], SessionState::Waiting);
+    }
+
+    #[tokio::test]
+    async fn a_message_reaches_a_pi_session() {
+        let (herdr, calls) = herdr_showing(PI_FREE, vec![("agent list", Ok(pi_agent("π - work")))]);
+
+        let told = herdr.tell(ID.to_owned(), "hello".to_owned()).await;
+
+        assert_eq!(told, Ok(Told::Delivered));
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["agent list", "agent prompt p1 hello"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_message_leaves_a_draft_in_pi_untouched() {
+        let screen = "────\nmy draft\u{1b}[7m \u{1b}[0m\n────\n/work";
+        let (herdr, calls) = herdr_showing(screen, vec![("agent list", Ok(pi_agent("π - work")))]);
+
+        let told = herdr.tell(ID.to_owned(), "hello".to_owned()).await;
+
+        assert_eq!(told, Ok(Told::UserWriting));
+        assert_eq!(*calls.lock().unwrap(), ["agent list"]);
     }
 
     async fn placed_in(topic: &str, status: &str) -> (Outcome<Placed>, Vec<String>) {

@@ -10,6 +10,14 @@ use serde::Serialize;
 
 pub mod herdr;
 
+/// The program a session runs, which alone can reopen it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[sqlx(rename_all = "snake_case")]
+pub enum AgentKind {
+    ClaudeCode,
+    Pi,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
@@ -29,6 +37,7 @@ pub enum SessionState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenSession {
     pub id: String,
+    pub agent: AgentKind,
     /// What the user reads on it, when it says anything.
     pub title: Option<String>,
     pub directory: String,
@@ -44,6 +53,7 @@ pub enum Start {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
     pub session: String,
+    pub agent: AgentKind,
     /// The sessions of one topic are displayed together.
     pub topic: Option<String>,
     pub title: String,

@@ -85,9 +85,10 @@ The calling session often belongs to the topic it parks. Closing it kills its ag
 with it, so the server answers first and closes the session once the agent's turn is over.
 
 Resuming reopens what parking closed, and nothing else: sessions that were already closed stay
-listed, for `session_resume`. A session leaves the list of those to reopen only once it is open, so
-resuming again retries the ones that failed. One whose directory is gone, such as a removed git
-worktree, is reported: the agent can create it again and resume the session.
+listed, for `session_resume`. Each one reopens with the agent it ran, Claude Code or Pi. A session
+leaves the list of those to reopen only once it is open, so resuming again retries the ones that
+failed. One whose directory is gone, such as a removed git worktree, is reported: the agent can
+create it again and resume the session.
 
 A session can stop on a question before it starts, typically whether to trust its directory. fil
 never answers: it reports that the user is needed, and a new session gets its brief afterwards.
@@ -103,7 +104,8 @@ once they have answered. An answer comes back as a message too, and the sender d
 
 `Herdr` types the message in the session, where the user may be writing. It reads the input box on the
 screen first, and has Claude Code stash a draft, which comes back once the message is gone. What
-cannot be stashed that way, such as a shell command, makes the message wait.
+cannot be stashed that way, such as a shell command, makes the message wait. So does any draft in Pi,
+which has no stash.
 
 ## Pull requests
 
@@ -142,6 +144,13 @@ be read has an unknown state: the topic is shown all the same.
   the user is looking at that session. The assignment stands even when the move fails.
 - **A hook records pull requests, not the agent.** An agent forgets to report them, and a sub-agent
   has no reason to. Claude Code gives the hook the session of the user in both cases.
+- **The database keeps the agent of each session.** Once a session is closed, nothing else tells
+  whether Claude Code or Pi can reopen it. fil reads it from the backend when the session is assigned,
+  and again when its topic is parked. Without an answer, it takes a session for one of Claude Code.
+- **The id of a Pi session comes from a file name.** herdr's Pi integration reports the file of the
+  conversation, not its id, and Pi names that file `<date>_<id>.jsonl`.
+- **The screen tells whether Pi is ready.** herdr takes Pi for ready while it asks whether to trust the
+  directory. Without an input box on the screen, fil reports that the user is needed.
 - **The database holds only sessions that have a topic.** The others are read from the backend when
   asked for, so any open session can be assigned, from any other, under the title its tab shows.
 - **`GITLAB_TOKEN` only goes to gitlab.com.** `glab` sends it to any host it is asked about, instead of
@@ -168,12 +177,16 @@ be read has an unknown state: the topic is shown all the same.
   another way joins a topic with `pr_attach`.
 - Pull requests of a GitHub other than github.com are listed with an unknown state.
 - An approved merge request reads as one without a review: GitLab only says what is missing.
-- Sessions are Claude Code's: `Herdr` starts no other agent.
+- `session_start` opens Claude Code sessions only. A Pi session is started by the user, and joins a
+  topic with the [fil-pi](https://github.com/therealm-tech/fil-pi) extension.
+- Without herdr's Pi integration, a Pi session that fil did not reopen reads as closed.
+- Pi looks a conversation up in the directory of the session, and starts an empty one under the same id
+  when it is not there.
 - A session open outside the backend, such as in another terminal, reads as closed.
 - A brief or a message waiting for the user is lost if the session that wrote it closes first.
 - A message can mix with what the user types in the instant between the look at the input box and
   its arrival.
-- Messages rely on the look of Claude Code's input box and on its `ctrl+s` shortcut. When fil does not
+- Messages rely on the look of each agent's input box, and on the `ctrl+s` shortcut of Claude Code. When fil does not
   recognise the box, the message waits.
 - An agent that does not set `CLAUDE_CODE_SESSION_ID` can read topics, but cannot assign its own
   session.
