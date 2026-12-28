@@ -5,7 +5,7 @@ use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
 use sqlx::{FromRow, SqlitePool};
 
-use crate::backend::AgentKind;
+use crate::backend::{AgentKind, Group};
 use crate::pull_request::PullRequestUrl;
 use crate::topic::TopicName;
 
@@ -34,12 +34,10 @@ pub struct Topic {
 }
 
 impl Topic {
-    /// The name the user sees where the topics of every scope are side by side.
-    pub fn full_name(&self) -> String {
-        if self.scope.is_empty() {
-            self.name.clone()
-        } else {
-            format!("{} · {}", self.scope, self.name)
+    pub fn group(&self) -> Group {
+        Group {
+            scope: self.scope.clone(),
+            name: self.name.clone(),
         }
     }
 }

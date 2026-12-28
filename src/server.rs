@@ -782,7 +782,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             }
             (_, None) => return Err(Refusal::NoCurrentTopic(self.names().await?)),
         };
-        tracing::info!(%url, topic = ?topic.as_ref().map(Topic::full_name), "pull request attached");
+        tracing::info!(%url, topic = ?topic.as_ref().map(|topic| &topic.name), "pull request attached");
         Ok(Attached {
             topic: match topic {
                 Some(topic) => Some(self.view(topic).await?),
@@ -913,7 +913,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             .open(Launch {
                 session: session.id.clone(),
                 agent: session.agent,
-                topic: Some(topic.full_name()),
+                topic: Some(topic.group()),
                 title: session.title.clone(),
                 directory: session.directory.clone(),
                 model: session.model.clone(),
@@ -948,7 +948,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             .open(Launch {
                 session: id.clone(),
                 agent: AgentKind::ClaudeCode,
-                topic: topic.as_ref().map(Topic::full_name),
+                topic: topic.as_ref().map(Topic::group),
                 title: title.clone(),
                 directory: params.directory.clone(),
                 model: params.model.clone(),
@@ -1191,7 +1191,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         tracing::info!(session = %session.id, topic = %topic.name, "session assigned");
         let placed = self
             .backend
-            .place(session.id, topic.full_name(), session.title)
+            .place(session.id, topic.group(), session.title)
             .await;
         let display = match placed {
             Ok(Placed::WithTopic) => Display::WithTopic,
@@ -1991,7 +1991,7 @@ mod tests {
         let mut backend = in_states(&[("s1", SessionState::Working)]);
         backend
             .expect_place()
-            .withf(|id, topic, title| id == "s1" && topic == "SBOM" && title == "shared CI")
+            .withf(|id, topic, title| id == "s1" && topic.name == "SBOM" && title == "shared CI")
             .times(1)
             .returning(|_, _, _| Box::pin(async { Ok(Placed::WithTopic) }));
 

@@ -116,6 +116,7 @@ it, a pull request belongs to the topic alone.
 
 The server of each session shows two things to the user: the open pull requests of the session, and a
 summary of its topic. It looks for new ones every ten seconds, and reads their state every minute.
+It also names a session that has no name.
 What it shows expires by itself, so none of it outlives the server by more than five minutes. No
 process runs beside the sessions, and a topic without an open session has no summary.
 
@@ -142,6 +143,13 @@ be read has an unknown state: the topic is shown all the same.
 - **Assigning a session moves its pane.** herdr moves a pane between workspaces without restarting
   what runs in it, so a session joins its topic in the middle of a turn. The focus follows only when
   the user is looking at that session. The assignment stands even when the move fails.
+- **A workspace is named after its topic alone.** Showing the scope would repeat it on every line,
+  when two topics of the same name are rare. The scope is a side bar token that no row shows. herdr
+  forgets it when it restarts, and the first session of the topic to look for its workspace puts it
+  back, starting with the workspace it is in.
+- **fil names a tab only while it has a number.** A session the user opens or resumes by hand gets
+  the number herdr gives. It takes the title it has in its topic, or else what the agent says it
+  works on. A name the user gave stays.
 - **A hook records pull requests, not the agent.** An agent forgets to report them, and a sub-agent
   has no reason to. Claude Code gives the hook the session of the user in both cases.
 - **The database keeps the agent of each session.** Once a session is closed, nothing else tells
@@ -171,6 +179,8 @@ be read has an unknown state: the topic is shown all the same.
 
 - The topics of a scope that is renamed, or no longer configured, are out of reach until its name is
   configured again.
+- After herdr restarts, two topics of the same name in different scopes can swap workspaces, when a
+  session is opened in one of them before any session of the other is back.
 - Scopes keep work apart, they do not protect it: every topic is in one database, which any program
   of the user can read.
 - The hook sees `gh pr create` and `glab mr create`, run in the foreground. A pull request opened

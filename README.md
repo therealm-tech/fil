@@ -127,7 +127,8 @@ claude mcp add --scope user fil --env FIL_BACKEND=herdr --env FIL_SCOPES=work=~/
 ```
 
 A session only sees the topics and sessions of its scope, and cannot join a topic of another. Two
-scopes can each have a topic of the same name. A name can be given several directories, and the
+scopes can each have a topic of the same name, which stay apart in the side bar without showing
+their scope. A name can be given several directories, and the
 closest one wins when they are nested. The directories left out share a scope without a name, and so
 does everything when `FIL_SCOPES` is not set.
 
