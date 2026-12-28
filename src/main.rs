@@ -1,4 +1,5 @@
 mod backend;
+mod caller;
 mod config;
 mod forge;
 mod glance;
@@ -18,11 +19,12 @@ use tracing_subscriber::EnvFilter;
 
 use crate::backend::herdr::Herdr;
 use crate::backend::{Backend, Detached};
+use crate::caller::Caller;
 use crate::config::{BackendKind, Cli, Command, LogFormat, McpArgs};
 use crate::forge::Forges;
 use crate::hook::ToolUse;
 use crate::scope::Scopes;
-use crate::server::{Caller, TopicServer};
+use crate::server::TopicServer;
 use crate::store::Store;
 
 #[tokio::main]
@@ -42,7 +44,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let store = Store::open(&database).await?;
             match cli.backend {
                 BackendKind::None => serve_mcp(store, Detached, args).await,
-                BackendKind::Herdr => serve_mcp(store, Herdr::new(), args).await,
+                BackendKind::Herdr => {
+                    let herdr = Herdr::new(args.herdr_pane.clone());
+                    serve_mcp(store, herdr, args).await
+                }
             }
         }
         Command::Hook => record(&database).await,
@@ -69,11 +74,9 @@ async fn serve_mcp(
     backend: impl Backend + 'static,
     args: McpArgs,
 ) -> Result<(), Box<dyn Error>> {
-    let caller = Caller {
-        session: args.session_id,
-        directory: std::env::current_dir()?.display().to_string(),
-    };
-    tracing::debug!(session = ?caller.session, directory = %caller.directory, "serving MCP");
+    let directory = std::env::current_dir()?.display().to_string();
+    tracing::debug!(session = ?args.session_id, %directory, "serving MCP");
+    let caller = Caller::new(args.session_id, directory);
     let server = TopicServer::new(store, backend, Forges, caller, Scopes::new(args.scopes));
     server.adopt().await?;
     if let Some(watch) = server.watch() {

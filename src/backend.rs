@@ -149,6 +149,10 @@ pub trait Backend: Send + Sync {
         sessions: Vec<String>,
     ) -> impl Future<Output = Outcome<HashMap<String, SessionState>>> + Send;
 
+    /// The session this process serves, when the backend can tell. An agent changes session without
+    /// restarting its servers, when the user resumes a conversation or clears it.
+    fn current(&self) -> impl Future<Output = Outcome<Option<String>>> + Send;
+
     /// Every session on display.
     fn sessions(&self) -> impl Future<Output = Outcome<Vec<OpenSession>>> + Send;
 
@@ -194,6 +198,10 @@ pub trait Backend: Send + Sync {
 pub struct Detached;
 
 impl Backend for Detached {
+    fn current(&self) -> impl Future<Output = Outcome<Option<String>>> + Send {
+        ready(Ok(None))
+    }
+
     fn states(
         &self,
         _sessions: Vec<String>,
