@@ -54,6 +54,17 @@ tasks:
     cmds:
       - cargo build --release --locked {{.CLI_ARGS}}
 
+  build:static:
+    desc: Build the release binary for a Linux musl target, on Linux
+    cmds:
+      - cargo zigbuild --release --locked {{.CLI_ARGS}}
+
+  release:
+    desc: Bump, commit and tag a release, then ask before pushing
+    interactive: true
+    cmds:
+      - scripts/release.sh {{.CLI_ARGS}}
+
   install:
     desc: Build fil and install it in Cargo's bin directory
     cmds:

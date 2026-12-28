@@ -100,6 +100,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn follows_the_symbolic_links_of_a_directory() {
         let root = tempfile::tempdir().unwrap();

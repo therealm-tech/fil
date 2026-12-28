@@ -74,6 +74,12 @@ repos:
         types:
           - sql
         require_serial: true
+      - id: shellcheck
+        name: shellcheck
+        entry: shellcheck
+        language: system
+        types:
+          - shell
       - id: zizmor
         name: zizmor
         entry: zizmor --offline --strict-collection --no-progress
