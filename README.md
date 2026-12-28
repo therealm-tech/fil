@@ -62,8 +62,15 @@ gh attestation verify fil-aarch64-apple-darwin.tar.gz --repo therealm-tech/fil
 The attestation also ships with the release, as `fil-<version>.sigstore.json`, to pass with
 `--bundle`. The dependencies of fil are listed in `fil-<version>.cdx.json`, a CycloneDX SBOM.
 
-Or build it, with [mise](https://mise.jdx.dev/installing-mise.html), which installs the Rust
-toolchain:
+Or let Cargo build it from [crates.io](https://crates.io/crates/fil), with the latest stable
+[Rust](https://rustup.rs):
+
+```sh
+cargo install --locked fil
+```
+
+Or build it from the repository, with [mise](https://mise.jdx.dev/installing-mise.html), which
+installs the Rust toolchain:
 
 ```sh
 git clone https://github.com/therealm-tech/fil.git
@@ -85,7 +92,7 @@ mise install
 mise exec -- task install
 ```
 
-The build lands in `~/.cargo/bin`.
+Both builds land in `~/.cargo/bin`.
 
 ### Connecting an agent
 

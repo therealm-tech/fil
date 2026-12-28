@@ -102,5 +102,10 @@ task release -- app --minor
 It takes a version, or one of `--major`, `--minor` and `--patch`; `--dry-run` only says what it
 would do. It bumps `Cargo.toml`, commits, tags, and asks before pushing. The tag makes
 [`release.yaml`](.github/workflows/release.yaml) build the binaries, attest them and create the
-GitHub release with an SBOM; a prerelease such as `1.0.0-rc1` stops at the binaries, kept as
-artifacts of the run. This script is the only supported way to release.
+GitHub release with an SBOM, then publish the crate. A prerelease such as `1.0.0-rc1` stops at the
+binaries, kept as artifacts of the run. This script is the only supported way to release.
+
+The crate goes to [crates.io](https://crates.io/crates/fil) through
+[trusted publishing](https://crates.io/docs/trusted-publishing), with no token to store. The trusted
+publisher declared there is the repository `therealm-tech/fil`, the workflow `release.yaml` and the
+environment `crates-io`, which only accepts `v*` tags.
