@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use crate::backend::{
-    Backend, BackendError, Launch, OpenSession, Opened, Placed, SessionState, Start, Told,
+    AgentKind, Backend, BackendError, Launch, OpenSession, Opened, Placed, SessionState, Start,
+    Told,
 };
 use crate::forge::{Checks, Forge, PullRequestState, Review};
 use crate::glance::Watch;
@@ -647,6 +648,11 @@ fn same(one: &str, other: &str) -> bool {
     one.eq_ignore_ascii_case(other)
 }
 
+fn agent_of(displayed: &[OpenSession], id: &str) -> Option<AgentKind> {
+    let session = displayed.iter().find(|session| session.id == id)?;
+    Some(session.agent)
+}
+
 fn opened(session: Session) -> Session {
     Session {
         reopen: false,
@@ -808,8 +814,16 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             return Err(Refusal::Busy(busy));
         }
 
-        let ids: Vec<_> = open.iter().map(|session| session.id.as_str()).collect();
-        self.store.park(&topic, note, &ids).await?;
+        // Once a session is closed, nothing tells which agent it ran.
+        let displayed = self.backend.sessions().await?;
+        let reopened_with: Vec<_> = open
+            .iter()
+            .map(|session| {
+                let agent = agent_of(&displayed, &session.id).unwrap_or(session.agent);
+                (session.id.as_str(), agent)
+            })
+            .collect();
+        self.store.park(&topic, note, &reopened_with).await?;
         for session in &others {
             self.backend.close(session.id.clone()).await?;
         }
@@ -898,6 +912,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             .backend
             .open(Launch {
                 session: session.id.clone(),
+                agent: session.agent,
                 topic: Some(topic.full_name()),
                 title: session.title.clone(),
                 directory: session.directory.clone(),
@@ -932,6 +947,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             .backend
             .open(Launch {
                 session: id.clone(),
+                agent: AgentKind::ClaudeCode,
                 topic: topic.as_ref().map(Topic::full_name),
                 title: title.clone(),
                 directory: params.directory.clone(),
@@ -948,6 +964,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                 directory: params.directory,
                 model: params.model,
                 reopen: false,
+                agent: AgentKind::ClaudeCode,
             };
             self.store.save_session(&session).await?;
         }
@@ -1106,13 +1123,18 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         Ok(SessionList { sessions })
     }
 
-    async fn open_session(&self, id: &str) -> Result<OpenSession, Refusal> {
-        let open = match self.backend.sessions().await {
+    async fn open_session(
+        &self,
+        id: &str,
+        displayed: Result<Vec<OpenSession>, BackendError>,
+    ) -> Result<OpenSession, Refusal> {
+        let displayed = match displayed {
             Err(BackendError::Unsupported) => Vec::new(),
-            open => open?,
+            displayed => displayed?,
         };
         let scope = self.scope().await?;
-        open.into_iter()
+        displayed
+            .into_iter()
             .find(|open| open.id == id && same(&self.scope_of(None, &open.directory), &scope))
             .ok_or_else(|| Refusal::NoSuchSession(id.to_owned()))
     }
@@ -1134,9 +1156,12 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             Some(_) => Some(self.own(id).await?),
             None => None,
         };
+        let displayed = self.backend.sessions().await;
+        let agent = displayed.as_ref().ok().and_then(|all| agent_of(all, id));
         let session = match known {
             Some(known) => Session {
                 topic_id: topic.id,
+                agent: agent.unwrap_or(known.agent),
                 title: title.unwrap_or(known.title),
                 ..known
             },
@@ -1147,9 +1172,10 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                 directory: self.caller.directory.clone(),
                 model: None,
                 reopen: false,
+                agent: agent.unwrap_or(AgentKind::ClaudeCode),
             },
             None => {
-                let open = self.open_session(id).await?;
+                let open = self.open_session(id, displayed).await?;
                 Session {
                     id: open.id,
                     topic_id: topic.id,
@@ -1157,6 +1183,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                     directory: open.directory,
                     model: None,
                     reopen: false,
+                    agent: open.agent,
                 }
             }
         };
@@ -1649,6 +1676,7 @@ mod tests {
         backend.expect_sessions().returning(|| {
             let open = |id: &str, directory: &str| OpenSession {
                 id: id.to_owned(),
+                agent: AgentKind::ClaudeCode,
                 title: Some(id.to_owned()),
                 directory: directory.to_owned(),
                 state: SessionState::Waiting,
@@ -1759,6 +1787,7 @@ mod tests {
         backend.expect_sessions().returning(move || {
             let open = sessions.iter().map(|(id, state)| OpenSession {
                 id: (*id).to_owned(),
+                agent: AgentKind::ClaudeCode,
                 title: Some(format!("title of {id}")),
                 directory: "/work".to_owned(),
                 state: *state,
@@ -1904,15 +1933,12 @@ mod tests {
     fn shows(title: Option<&str>) -> MockBackend {
         let open = OpenSession {
             id: "s2".to_owned(),
+            agent: AgentKind::ClaudeCode,
             title: title.map(ToOwned::to_owned),
             directory: "/elsewhere".to_owned(),
             state: SessionState::Waiting,
         };
-        let mut backend = in_states(&[]);
-        backend.expect_sessions().returning(move || {
-            let open = open.clone();
-            Box::pin(async { Ok(vec![open]) })
-        });
+        let mut backend = displaying(vec![open], &[]);
         backend
             .expect_place()
             .returning(|_, _, _| Box::pin(async { Ok(Placed::WithTopic) }));
@@ -2092,6 +2118,10 @@ mod tests {
     }
 
     fn in_states(states: &[(&str, SessionState)]) -> MockBackend {
+        displaying(Vec::new(), states)
+    }
+
+    fn displaying(open: Vec<OpenSession>, states: &[(&str, SessionState)]) -> MockBackend {
         let states: HashMap<_, _> = states
             .iter()
             .map(|(id, s)| ((*id).to_owned(), *s))
@@ -2100,6 +2130,10 @@ mod tests {
         backend.expect_states().returning(move |_| {
             let states = states.clone();
             Box::pin(async { Ok(states) })
+        });
+        backend.expect_sessions().returning(move || {
+            let open = open.clone();
+            Box::pin(async { Ok(open) })
         });
         backend
     }
@@ -2261,6 +2295,70 @@ mod tests {
             ("s1", Start::Resume)
         );
         assert!(!server.list().await.unwrap().topics[0].parked);
+    }
+
+    fn in_pi(id: &str) -> OpenSession {
+        OpenSession {
+            id: id.to_owned(),
+            agent: AgentKind::Pi,
+            title: None,
+            directory: "/".to_owned(),
+            state: SessionState::Waiting,
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_parked_topic_reopens_each_session_with_its_own_agent(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let states = [("s1", SessionState::Waiting), ("s2", SessionState::Waiting)];
+        let mut open = displaying(vec![in_pi("s2")], &states);
+        open.expect_close()
+            .returning(|_| Box::pin(async { Ok(()) }));
+        with_backend(&pool, "s9", open)
+            .park(&note("half done"))
+            .await
+            .unwrap();
+        let states = [("s1", SessionState::Closed), ("s2", SessionState::Closed)];
+        let mut closed = in_states(&states);
+        let mut launches = opens(&mut closed, Ok(Opened::Ready));
+
+        with_backend(&pool, "s9", closed)
+            .resume("SBOM")
+            .await
+            .unwrap();
+
+        let mut agents = Vec::new();
+        while let Ok(launch) = launches.try_recv() {
+            agents.push((launch.session, launch.agent));
+        }
+        assert_eq!(
+            agents,
+            [
+                ("s1".to_owned(), AgentKind::ClaudeCode),
+                ("s2".to_owned(), AgentKind::Pi)
+            ]
+        );
+    }
+
+    #[sqlx::test]
+    async fn an_assigned_session_closed_by_the_user_reopens_with_its_own_agent(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let mut open = displaying(vec![in_pi("s1")], &[("s1", SessionState::Waiting)]);
+        open.expect_place()
+            .returning(|_, _, _| Box::pin(async { Ok(Placed::WithTopic) }));
+        with_backend(&pool, "s1", open)
+            .assign(to("SBOM", None, None))
+            .await
+            .unwrap();
+        let mut closed = in_states(&[("s1", SessionState::Closed)]);
+        let mut launches = opens(&mut closed, Ok(Opened::Ready));
+
+        with_backend(&pool, "s9", closed)
+            .resume_session("s1")
+            .await
+            .unwrap();
+
+        assert_eq!(launches.recv().await.unwrap().agent, AgentKind::Pi);
     }
 
     #[sqlx::test]

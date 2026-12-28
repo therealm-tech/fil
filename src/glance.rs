@@ -201,6 +201,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
+    use crate::backend::AgentKind;
     use crate::backend::{Detached, MockBackend};
     use crate::forge::MockForge;
     use crate::store::Session;
@@ -334,6 +335,7 @@ mod tests {
                 directory: "/".to_owned(),
                 model: None,
                 reopen: false,
+                agent: AgentKind::ClaudeCode,
             };
             store.save_session(&session).await.unwrap();
         }

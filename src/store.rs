@@ -5,6 +5,7 @@ use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
 use sqlx::{FromRow, SqlitePool};
 
+use crate::backend::AgentKind;
 use crate::pull_request::PullRequestUrl;
 use crate::topic::TopicName;
 
@@ -70,6 +71,7 @@ pub struct Session {
     pub model: Option<String>,
     /// Whether it was open when its topic was parked, and has not been reopened since.
     pub reopen: bool,
+    pub agent: AgentKind,
 }
 
 #[derive(Clone)]
@@ -165,7 +167,7 @@ impl Store {
 
     pub async fn sessions(&self, topic: &Topic) -> Result<Vec<Session>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT id, topic_id, title, directory, model, reopen FROM sessions \
+            "SELECT id, topic_id, title, directory, model, reopen, agent FROM sessions \
              WHERE topic_id = ? ORDER BY title",
         )
         .bind(topic.id)
@@ -175,23 +177,30 @@ impl Store {
 
     pub async fn session(&self, id: &str) -> Result<Option<Session>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT id, topic_id, title, directory, model, reopen FROM sessions WHERE id = ?",
+            "SELECT id, topic_id, title, directory, model, reopen, agent FROM sessions WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.pool)
         .await?)
     }
 
-    /// Keeps `note` on the topic, and marks `open` as the sessions to reopen with it.
-    pub async fn park(&self, topic: &Topic, note: &str, open: &[&str]) -> Result<(), StoreError> {
+    /// Keeps `note` on the topic, and marks `open` as the sessions to reopen with it, each with the
+    /// agent it runs.
+    pub async fn park(
+        &self,
+        topic: &Topic,
+        note: &str,
+        open: &[(&str, AgentKind)],
+    ) -> Result<(), StoreError> {
         let mut transaction = self.pool.begin().await?;
         sqlx::query("UPDATE topics SET note = ? WHERE id = ?")
             .bind(note)
             .bind(topic.id)
             .execute(&mut *transaction)
             .await?;
-        for session in open {
-            sqlx::query("UPDATE sessions SET reopen = 1 WHERE id = ?")
+        for (session, agent) in open {
+            sqlx::query("UPDATE sessions SET reopen = 1, agent = ? WHERE id = ?")
+                .bind(agent)
                 .bind(session)
                 .execute(&mut *transaction)
                 .await?;
@@ -282,6 +291,7 @@ impl Store {
             .bind(&session.directory)
             .bind(&session.model)
             .bind(session.reopen)
+            .bind(session.agent)
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -314,7 +324,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn keeps_everything_when_scopes_are_introduced(pool: SqlitePool) {
+    async fn keeps_everything_when_scopes_then_agents_are_introduced(pool: SqlitePool) {
         let before: Vec<_> = MIGRATIONS.iter().filter(|m| m.version < 4).collect();
         for migration in before {
             sqlx::raw_sql(migration.sql.clone())
@@ -330,20 +340,22 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let scopes = MIGRATIONS.iter().find(|m| m.version == 4).unwrap();
+        let after: Vec<_> = MIGRATIONS.iter().filter(|m| m.version >= 4).collect();
 
-        sqlx::raw_sql(scopes.sql.clone())
-            .execute(&pool)
-            .await
-            .unwrap();
+        for migration in after {
+            sqlx::raw_sql(migration.sql.clone())
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
 
         let store = Store::from(pool);
         let topic = store.topic("", &name("sbom")).await.unwrap().unwrap();
         assert_eq!((topic.id, topic.note.as_deref()), (7, Some("half")));
         let session = &store.sessions(&topic).await.unwrap()[0];
         assert_eq!(
-            (session.model.as_deref(), session.reopen),
-            (Some("opus"), true)
+            (session.model.as_deref(), session.reopen, session.agent),
+            (Some("opus"), true, AgentKind::ClaudeCode)
         );
         assert_eq!(store.pull_requests(&topic).await.unwrap().len(), 1);
     }
