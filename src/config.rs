@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+use crate::scope::ScopeRule;
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum LogFormat {
     Text,
@@ -59,6 +61,12 @@ pub struct McpArgs {
     /// Session the calling agent runs in, which Claude Code sets by itself
     #[arg(long, env = "CLAUDE_CODE_SESSION_ID")]
     pub session_id: Option<String>,
+
+    /// Directories whose topics are kept apart from the others, as `name=directory`
+    ///
+    /// Repeat the flag, or separate them with commas. A name may have several directories.
+    #[arg(long = "scope", env = "FIL_SCOPES", value_delimiter = ',')]
+    pub scopes: Vec<ScopeRule>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -92,6 +100,16 @@ mod tests {
         let path = cli.database_path().unwrap();
 
         assert_eq!(path, Path::new("/tmp/a.db"));
+    }
+
+    #[test]
+    fn scopes_are_separated_by_commas() {
+        let cli = Cli::parse_from(["fil", "mcp", "--scope=work=/src,home=/perso"]);
+
+        let Command::Mcp(args) = cli.command else {
+            panic!("not the mcp command");
+        };
+        assert_eq!(args.scopes.len(), 2);
     }
 
     #[test]

@@ -103,9 +103,27 @@ Each variable has a flag of the same purpose, listed by `fil --help`.
 | --- | --- | --- | --- |
 | `FIL_DATABASE` | no | `$XDG_DATA_HOME/fil/fil.db`, or `~/.local/share/fil/fil.db` | SQLite database |
 | `FIL_BACKEND` | no | `none` | What displays the sessions: `herdr`, or `none` |
+| `FIL_SCOPES` | no | — | Directories whose topics are kept apart, see [Scopes](#scopes) |
 | `FIL_LOG_FILTER` | no | `info` | `tracing` filter directive |
 | `FIL_LOG_FORMAT` | no | `text` | `text` or `json`, written to stderr |
 | `CLAUDE_CODE_SESSION_ID` | no | — | Session the calling agent runs in; Claude Code sets it |
+
+#### Scopes
+
+Topics of unrelated work, such as two clients, or work and home, are kept apart by the directory a
+session starts in. Name the directories in `FIL_SCOPES`, as `name=directory`, separated by commas:
+
+```sh
+claude mcp add --scope user fil --env FIL_BACKEND=herdr --env FIL_SCOPES=work=~/work,home=~/personal -- ~/.cargo/bin/fil mcp
+```
+
+A session only sees the topics and sessions of its scope, and cannot join a topic of another. Two
+scopes can each have a topic of the same name. A name can be given several directories, and the
+closest one wins when they are nested. The directories left out share a scope without a name, and so
+does everything when `FIL_SCOPES` is not set.
+
+The first session of a scope brings in the topics that already existed, when all their sessions
+belong there.
 
 ### Usage
 

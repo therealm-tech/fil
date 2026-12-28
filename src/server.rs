@@ -13,6 +13,7 @@ use crate::backend::{
 };
 use crate::forge::{Checks, Forge, PullRequestState, Review};
 use crate::pull_request::{InvalidUrl, PullRequestUrl};
+use crate::scope::Scopes;
 use crate::store::{Session, Store, StoreError, Topic};
 use crate::topic::{InvalidName, TopicName};
 
@@ -20,6 +21,10 @@ const INSTRUCTIONS: &str = "\
 fil groups the user's agent sessions by topic. A topic is any name the user gives to what they are \
 working on: a whole project, or an effort across several repositories. A session belongs to at most \
 one topic, and starts with none.
+
+The directory of a session decides its scope, and fil only knows the topics and sessions of the scope \
+of this one. When the user names a topic it does not find, tell them which scope this session is in: \
+the topic may be in another, for a session started there. Never recreate it here on your own.
 
 Read topics freely. Do anything else only when the user asks for it. A session opened with \
 `session_start` is one the user will talk to: never open one to delegate work of your own.
@@ -31,7 +36,7 @@ tell the user what the note says, and which sessions need them.
 
 A pull request opened by a session of a topic, or by its sub-agents, joins the topic by itself. \
 `pr_attach` is for the others: call it as soon as this session takes on a pull request it did not \
-open, such as a bot's, and once for each. Give the user the URL of each one you mention, and what holds it.
+open, such as a bot's, and once for each. It needs no topic: never pick or create one for that. Give the user the URL of each one you mention, and what holds it.
 
 To group sessions, find them with `session_list` and assign each one. When the user's words leave a \
 doubt on which sessions they mean, or fit several topics, ask before you move anything.
@@ -80,7 +85,8 @@ struct AttachParams {
     /// session.
     #[serde(default)]
     session: Option<String>,
-    /// The topic it goes to, replacing the one it had. Leave out for the topic of the session.
+    /// The topic it goes to, replacing the one it had. Leave out unless the user names one: it then
+    /// follows the session.
     #[serde(default)]
     topic: Option<String>,
 }
@@ -142,6 +148,12 @@ struct SessionEntry {
     topic: Option<String>,
     /// Whether it is this session.
     current: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct Attached {
+    /// Absent when the session has no topic: the pull request follows it into the next one.
+    topic: Option<TopicView>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -210,6 +222,8 @@ struct OpenedSession {
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 struct TopicList {
+    /// The scope of this session, which these topics belong to. Absent outside every scope.
+    scope: Option<String>,
     /// The topic of this session, if it has one.
     current: Option<String>,
     topics: Vec<TopicEntry>,
@@ -272,8 +286,9 @@ enum Refusal {
     Name(#[from] InvalidName),
     #[error(transparent)]
     Url(#[from] InvalidUrl),
-    #[error("no topic is called `{name}`. {}", known(.topics))]
+    #[error("no topic is called `{name}`{}. {}", within(.scope), known(.topics))]
     NoSuchTopic {
+        scope: String,
         name: TopicName,
         topics: Vec<String>,
     },
@@ -295,6 +310,8 @@ enum Refusal {
     Busy(Vec<String>),
     #[error("this session is not in the topic `{0}`: leave one of the two out")]
     OtherTopic(String),
+    #[error("`{0}` is in another scope than the topic, and scopes do not mix: tell the user")]
+    OtherScope(String),
     #[error("the session is already open")]
     AlreadyOpen,
     #[error(
@@ -307,6 +324,14 @@ enum Refusal {
     Store(#[from] StoreError),
     #[error(transparent)]
     Backend(#[from] BackendError),
+}
+
+fn within(scope: &str) -> String {
+    if scope.is_empty() {
+        String::new()
+    } else {
+        format!(" in the scope `{scope}`, which is the one of this session")
+    }
 }
 
 fn known(topics: &[String]) -> String {
@@ -328,16 +353,18 @@ pub struct TopicServer<B, F> {
     backend: Arc<B>,
     forge: Arc<F>,
     caller: Arc<Caller>,
+    scopes: Arc<Scopes>,
 }
 
 #[tool_router]
 impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
-    pub fn new(store: Store, backend: B, forge: F, caller: Caller) -> Self {
+    pub fn new(store: Store, backend: B, forge: F, caller: Caller, scopes: Scopes) -> Self {
         Self {
             store,
             backend: Arc::new(backend),
             forge: Arc::new(forge),
             caller: Arc::new(caller),
+            scopes: Arc::new(scopes),
         }
     }
 
@@ -402,7 +429,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 
     #[tool(
-        description = "Says which session takes care of a pull request that did not join a topic by itself, this session by default, and puts it in the topic of that session.",
+        description = "Says which session takes care of a pull request that did not join a topic by itself, this session by default. The pull request follows that session into its topic.",
         annotations(
             destructive_hint = false,
             idempotent_hint = true,
@@ -412,7 +439,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     async fn pr_attach(
         &self,
         Parameters(params): Parameters<AttachParams>,
-    ) -> Result<Json<TopicView>, String> {
+    ) -> Result<Json<Attached>, String> {
         self.attach(&params).await.map(Json).map_err(refused)
     }
 
@@ -480,6 +507,11 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 }
 
+/// Scopes, like topics, are the same whatever their case.
+fn same(one: &str, other: &str) -> bool {
+    one.eq_ignore_ascii_case(other)
+}
+
 fn opened(session: Session) -> Session {
     Session {
         reopen: false,
@@ -505,17 +537,44 @@ fn refused(refusal: Refusal) -> String {
 }
 
 impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
+    /// Brings into the scope of this session the topics made before the user set scopes up, when
+    /// all their sessions belong there.
+    pub async fn adopt(&self) -> Result<(), StoreError> {
+        let Some(scope) = self.scopes.of(&self.caller.directory) else {
+            return Ok(());
+        };
+        for summary in self.store.topics("").await? {
+            let Ok(name) = TopicName::parse(&summary.name) else {
+                continue;
+            };
+            let Some(topic) = self.store.topic("", &name).await? else {
+                continue;
+            };
+            let sessions = self.store.sessions(&topic).await?;
+            let belongs = |session: &Session| self.scopes.of(&session.directory) == Some(scope);
+            if !sessions.is_empty() && sessions.iter().all(belongs) {
+                self.store.move_topic(&topic, scope).await?;
+                tracing::info!(topic = %topic.name, scope, "topic brought into its scope");
+            }
+        }
+        Ok(())
+    }
+
     async fn create(&self, params: &CreateParams) -> Result<TopicView, Refusal> {
         let name = TopicName::parse(&params.name)?;
-        self.store.create_topic(&name, params.goal.trim()).await?;
+        self.store
+            .create_topic(&self.scope().await?, &name, params.goal.trim())
+            .await?;
         tracing::info!(topic = %name, "topic created");
         self.view(self.find(&name).await?).await
     }
 
     async fn list(&self) -> Result<TopicList, Refusal> {
-        let topics = self.store.topics().await?;
-        tracing::debug!(count = topics.len(), "topics listed");
+        let scope = self.scope().await?;
+        let topics = self.store.topics(&scope).await?;
+        tracing::debug!(%scope, count = topics.len(), "topics listed");
         Ok(TopicList {
+            scope: Some(scope).filter(|scope| !scope.is_empty()),
             current: self.current().await?.map(|topic| topic.name),
             topics: topics
                 .into_iter()
@@ -536,29 +595,49 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         self.view(topic).await
     }
 
-    async fn attach(&self, params: &AttachParams) -> Result<TopicView, Refusal> {
+    async fn attach(&self, params: &AttachParams) -> Result<Attached, Refusal> {
         let url = PullRequestUrl::parse(&params.url)?;
-        if let Some(id) = &params.session
-            && self.store.session(id).await?.is_none()
+        if let Some(id) = &params.session {
+            self.own(id).await?;
+        }
+        if let Some(topic) = self.store.topic_of_pull_request(&url).await?
+            && !same(&topic.scope, &self.scope().await?)
         {
-            return Err(Refusal::NoSuchSession(id.clone()));
+            return Err(Refusal::OtherScope(url.to_string()));
         }
         let session = params.session.as_ref().or(self.caller.session.as_ref());
         let of_session = match session {
             Some(id) => self.store.topic_of(id).await?,
             None => None,
         };
-        let topic = match (&params.topic, &of_session) {
-            (None, Some(topic)) => topic.clone(),
-            (name, _) => self.named_or_current(name.as_deref()).await?,
+        let named = match &params.topic {
+            Some(name) => Some(self.find(&TopicName::parse(name)?).await?),
+            None => None,
         };
-        match session.filter(|_| of_session.is_some_and(|of| of.id == topic.id)) {
-            Some(session) => self.store.hand_over(&url, session).await?,
-            None if params.session.is_some() => return Err(Refusal::OtherTopic(topic.name)),
-            None => self.store.attach(&url, &topic).await?,
-        }
-        tracing::info!(%url, topic = %topic.name, "pull request attached");
-        self.view(topic).await
+        let follows = named
+            .as_ref()
+            .is_none_or(|named| of_session.as_ref().is_some_and(|of| of.id == named.id));
+        let topic = match (session, named) {
+            (Some(session), named) if follows => {
+                self.store.hand_over(&url, session).await?;
+                named.or(of_session)
+            }
+            (_, Some(named)) if params.session.is_some() => {
+                return Err(Refusal::OtherTopic(named.name));
+            }
+            (_, Some(named)) => {
+                self.store.attach(&url, &named).await?;
+                Some(named)
+            }
+            (_, None) => return Err(Refusal::NoCurrentTopic(self.names().await?)),
+        };
+        tracing::info!(%url, topic = ?topic.as_ref().map(Topic::full_name), "pull request attached");
+        Ok(Attached {
+            topic: match topic {
+                Some(topic) => Some(self.view(topic).await?),
+                None => None,
+            },
+        })
     }
 
     async fn park(&self, params: &ParkParams) -> Result<Parked, Refusal> {
@@ -644,11 +723,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 
     async fn resume_session(&self, id: &str) -> Result<OpenedSession, Refusal> {
-        let session = self
-            .store
-            .session(id)
-            .await?
-            .ok_or_else(|| Refusal::NoSuchSession(id.to_owned()))?;
+        let session = self.own(id).await?;
         let states = self.known_states(std::slice::from_ref(&session)).await?;
         if states[id] != SessionState::Closed {
             return Err(Refusal::AlreadyOpen);
@@ -678,7 +753,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             .backend
             .open(Launch {
                 session: session.id.clone(),
-                topic: Some(topic.name.clone()),
+                topic: Some(topic.full_name()),
                 title: session.title.clone(),
                 directory: session.directory.clone(),
                 model: session.model.clone(),
@@ -701,12 +776,18 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             Some(name) => Some(self.find(&TopicName::parse(name)?).await?),
             None => self.current().await?,
         };
+        if let Some(topic) = &topic
+            && let Some(scope) = self.scopes.of(&params.directory)
+            && !same(scope, &topic.scope)
+        {
+            return Err(Refusal::OtherScope(params.directory));
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let result = self
             .backend
             .open(Launch {
                 session: id.clone(),
-                topic: topic.as_ref().map(|topic| topic.name.clone()),
+                topic: topic.as_ref().map(Topic::full_name),
                 title: title.clone(),
                 directory: params.directory.clone(),
                 model: params.model.clone(),
@@ -787,10 +868,14 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 
     async fn open_sessions(&self) -> Result<SessionList, Refusal> {
+        let scope = self.scope().await?;
         let mut sessions = Vec::new();
         for open in self.backend.sessions().await? {
             let known = self.store.session(&open.id).await?;
             let topic = self.store.topic_of(&open.id).await?;
+            if !same(&self.scope_of(topic.as_ref(), &open.directory), &scope) {
+                continue;
+            }
             sessions.push(SessionEntry {
                 current: self.caller.session.as_ref() == Some(&open.id),
                 id: open.id,
@@ -809,8 +894,9 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             Err(BackendError::Unsupported) => Vec::new(),
             open => open?,
         };
+        let scope = self.scope().await?;
         open.into_iter()
-            .find(|open| open.id == id)
+            .find(|open| open.id == id && same(&self.scope_of(None, &open.directory), &scope))
             .ok_or_else(|| Refusal::NoSuchSession(id.to_owned()))
     }
 
@@ -827,7 +913,11 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             .or(caller)
             .ok_or(Refusal::AnonymousCaller)?;
 
-        let session = match self.store.session(id).await? {
+        let known = match self.store.session(id).await? {
+            Some(_) => Some(self.own(id).await?),
+            None => None,
+        };
+        let session = match known {
             Some(known) => Session {
                 topic_id: topic.id,
                 title: title.unwrap_or(known.title),
@@ -857,7 +947,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         tracing::info!(session = %session.id, topic = %topic.name, "session assigned");
         let placed = self
             .backend
-            .place(session.id, topic.name.clone(), session.title)
+            .place(session.id, topic.full_name(), session.title)
             .await;
         let display = match placed {
             Ok(Placed::WithTopic) => Display::WithTopic,
@@ -873,6 +963,30 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         })
     }
 
+    /// A session keeps the scope of its topic wherever it runs, such as in a git worktree outside
+    /// the directories of the scope.
+    fn scope_of(&self, topic: Option<&Topic>, directory: &str) -> String {
+        match topic {
+            Some(topic) => topic.scope.clone(),
+            None => self.scopes.of(directory).unwrap_or_default().to_owned(),
+        }
+    }
+
+    async fn scope(&self) -> Result<String, Refusal> {
+        let topic = self.current().await?;
+        Ok(self.scope_of(topic.as_ref(), &self.caller.directory))
+    }
+
+    /// A session of a topic, in the scope of this one: the others are none of its business.
+    async fn own(&self, id: &str) -> Result<Session, Refusal> {
+        let session = self.store.session(id).await?;
+        let topic = self.store.topic_of(id).await?;
+        match (session, topic) {
+            (Some(session), Some(topic)) if same(&topic.scope, &self.scope().await?) => Ok(session),
+            _ => Err(Refusal::NoSuchSession(id.to_owned())),
+        }
+    }
+
     async fn current(&self) -> Result<Option<Topic>, Refusal> {
         match &self.caller.session {
             Some(session) => Ok(self.store.topic_of(session).await?),
@@ -881,9 +995,10 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 
     async fn find(&self, name: &TopicName) -> Result<Topic, Refusal> {
-        match self.store.topic(name).await? {
+        match self.store.topic(&self.scope().await?, name).await? {
             Some(topic) => Ok(topic),
             None => Err(Refusal::NoSuchTopic {
+                scope: self.scope().await?,
                 name: name.clone(),
                 topics: self.names().await?,
             }),
@@ -891,7 +1006,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 
     async fn names(&self) -> Result<Vec<String>, Refusal> {
-        let topics = self.store.topics().await?;
+        let topics = self.store.topics(&self.scope().await?).await?;
         Ok(topics.into_iter().map(|topic| topic.name).collect())
     }
 
@@ -1006,7 +1121,13 @@ mod tests {
             session: Some(session.to_owned()),
             directory: format!("/work/{session}"),
         };
-        TopicServer::new(pool.clone().into(), backend, MockForge::new(), caller)
+        TopicServer::new(
+            pool.clone().into(),
+            backend,
+            MockForge::new(),
+            caller,
+            Scopes::default(),
+        )
     }
 
     async fn topic(pool: &SqlitePool, name: &str) {
@@ -1097,7 +1218,13 @@ mod tests {
             session: Some("s1".to_owned()),
             directory: "/work/s1".to_owned(),
         };
-        TopicServer::new(pool.clone().into(), Detached, forge, caller)
+        TopicServer::new(
+            pool.clone().into(),
+            Detached,
+            forge,
+            caller,
+            Scopes::default(),
+        )
     }
 
     fn unreachable() -> MockForge {
@@ -1161,7 +1288,8 @@ mod tests {
         topic(&pool, "SBOM").await;
         let server = with_forge(&pool, unreachable());
 
-        let view = server.attach(&attach(&url(1), Some("SBOM"))).await.unwrap();
+        let attached = server.attach(&attach(&url(1), Some("SBOM"))).await.unwrap();
+        let view = attached.topic.unwrap();
 
         assert_eq!(view.pull_requests[0].state, PullRequestState::Unknown);
         assert_eq!(view.pull_requests[0].session, None);
@@ -1192,6 +1320,8 @@ mod tests {
         let view = with_forge(&pool, unreachable())
             .attach(&attach(&url(1), None))
             .await
+            .unwrap()
+            .topic
             .unwrap();
 
         assert_eq!(view.pull_requests[0].session.as_deref(), Some("s1"));
@@ -1209,7 +1339,7 @@ mod tests {
             ..attach(&url(1), None)
         };
 
-        let view = server.attach(&to_other).await.unwrap();
+        let view = server.attach(&to_other).await.unwrap().topic.unwrap();
 
         assert_eq!(view.pull_requests[0].session.as_deref(), Some("s2"));
     }
@@ -1227,6 +1357,182 @@ mod tests {
         let result = server(&pool, "s1").attach(&params).await;
 
         assert!(matches!(result, Err(Refusal::OtherTopic(topic)) if topic == "Docs"));
+    }
+
+    #[sqlx::test]
+    async fn a_session_without_a_topic_takes_on_a_pull_request_all_the_same(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        let server = with_forge(&pool, unreachable());
+
+        let attached = server.attach(&attach(&url(1), None)).await.unwrap();
+
+        assert_eq!(attached.topic, None);
+        let assigned = server.assign(to("SBOM", Some("work"), None)).await.unwrap();
+        assert_eq!(assigned.topic.pull_requests.len(), 1);
+    }
+
+    /// A session of its own in each scope: `/work/…` and `/home/…`.
+    fn scoped<B: Backend + 'static>(
+        pool: &SqlitePool,
+        session: &str,
+        directory: &str,
+        backend: B,
+    ) -> TopicServer<B, MockForge> {
+        let caller = Caller {
+            session: Some(session.to_owned()),
+            directory: directory.to_owned(),
+        };
+        let rules = ["work=/work", "home=/home"].map(|rule| rule.parse().unwrap());
+        TopicServer::new(
+            pool.clone().into(),
+            backend,
+            unreachable(),
+            caller,
+            Scopes::new(rules.to_vec()),
+        )
+    }
+
+    fn sbom() -> CreateParams {
+        CreateParams {
+            name: "SBOM".to_owned(),
+            goal: String::new(),
+        }
+    }
+
+    #[sqlx::test]
+    async fn two_scopes_have_a_topic_of_the_same_name(pool: SqlitePool) {
+        let work = scoped(&pool, "s1", "/work/api", Detached);
+        let home = scoped(&pool, "s2", "/home/blog", Detached);
+        work.create(&sbom()).await.unwrap();
+        home.create(&sbom()).await.unwrap();
+
+        work.assign(to("SBOM", Some("api"), None)).await.unwrap();
+
+        let (work, home) = (work.list().await.unwrap(), home.list().await.unwrap());
+        assert_eq!(
+            (work.scope.as_deref(), work.topics[0].sessions),
+            (Some("work"), 1)
+        );
+        assert_eq!(
+            (home.scope.as_deref(), home.topics[0].sessions),
+            (Some("home"), 0)
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_session_of_another_scope_does_not_exist(pool: SqlitePool) {
+        let work = scoped(&pool, "s1", "/work/api", Detached);
+        work.create(&sbom()).await.unwrap();
+        work.assign(to("SBOM", Some("api"), None)).await.unwrap();
+        let home = scoped(&pool, "s2", "/home/blog", Detached);
+        home.create(&sbom()).await.unwrap();
+
+        let assigned = home.assign(to("SBOM", None, Some("s1"))).await;
+        let resumed = home.resume_session("s1").await;
+
+        assert!(matches!(assigned, Err(Refusal::NoSuchSession(_))));
+        assert!(matches!(resumed, Err(Refusal::NoSuchSession(_))));
+    }
+
+    #[sqlx::test]
+    async fn an_open_session_of_another_scope_is_neither_listed_nor_assigned(pool: SqlitePool) {
+        let mut backend = MockBackend::new();
+        backend.expect_sessions().returning(|| {
+            let open = |id: &str, directory: &str| OpenSession {
+                id: id.to_owned(),
+                title: Some(id.to_owned()),
+                directory: directory.to_owned(),
+                state: SessionState::Waiting,
+            };
+            let sessions = vec![open("s1", "/work/api"), open("s2", "/home/blog")];
+            Box::pin(async { Ok(sessions) })
+        });
+        backend
+            .expect_states()
+            .returning(|_| Box::pin(async { Ok(HashMap::new()) }));
+        let work = scoped(&pool, "s1", "/work/api", backend);
+        work.create(&sbom()).await.unwrap();
+
+        let listed = work.open_sessions().await.unwrap().sessions;
+        let assigned = work.assign(to("SBOM", None, Some("s2"))).await;
+
+        assert_eq!(
+            listed.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["s1"]
+        );
+        assert!(matches!(assigned, Err(Refusal::NoSuchSession(_))));
+    }
+
+    #[sqlx::test]
+    async fn refuses_to_start_a_session_of_a_topic_in_another_scope(pool: SqlitePool) {
+        let caller = scoped(&pool, "s1", "/work/api", MockBackend::new());
+        Store::from(pool.clone())
+            .create_topic("work", &TopicName::parse("SBOM").unwrap(), "")
+            .await
+            .unwrap();
+        let scopes = Scopes::new(vec![
+            "home=/".parse().unwrap(),
+            "work=/work".parse().unwrap(),
+        ]);
+        let server = TopicServer {
+            scopes: Arc::new(scopes),
+            ..caller
+        };
+
+        let result = server.start(brief(Some("SBOM"))).await;
+
+        assert!(matches!(result, Err(Refusal::OtherScope(_))));
+    }
+
+    #[sqlx::test]
+    async fn refuses_a_pull_request_of_another_scope(pool: SqlitePool) {
+        let work = scoped(&pool, "s1", "/work/api", Detached);
+        work.create(&sbom()).await.unwrap();
+        work.assign(to("SBOM", Some("api"), None)).await.unwrap();
+        work.attach(&attach(&url(1), None)).await.unwrap();
+
+        let result = scoped(&pool, "s2", "/home/blog", Detached)
+            .attach(&attach(&url(1), None))
+            .await;
+
+        assert!(matches!(result, Err(Refusal::OtherScope(_))));
+    }
+
+    #[sqlx::test]
+    async fn a_session_keeps_the_scope_of_its_topic_outside_its_directories(pool: SqlitePool) {
+        let work = scoped(&pool, "s1", "/work/api", Detached);
+        work.create(&sbom()).await.unwrap();
+        work.assign(to("SBOM", Some("api"), None)).await.unwrap();
+
+        let list = scoped(&pool, "s1", "/tmp/worktree", Detached)
+            .list()
+            .await
+            .unwrap();
+
+        assert_eq!(list.scope.as_deref(), Some("work"));
+    }
+
+    #[sqlx::test]
+    async fn topics_made_before_the_scopes_join_the_one_of_all_their_sessions(pool: SqlitePool) {
+        for name in ["All", "Mixed", "None"] {
+            topic(&pool, name).await;
+        }
+        for (session, name) in [("s1", "All"), ("s2", "Mixed"), ("s3", "Mixed")] {
+            assigned(&pool, session, name).await;
+        }
+        sqlx::query("UPDATE sessions SET directory = '/home/blog' WHERE id = 's3'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let work = scoped(&pool, "s9", "/work/api", Detached);
+
+        work.adopt().await.unwrap();
+
+        assert_eq!(work.names().await.unwrap(), ["All"]);
+        assert_eq!(
+            server(&pool, "s9").names().await.unwrap(),
+            ["Mixed", "None"]
+        );
     }
 
     #[sqlx::test]
@@ -1364,9 +1670,15 @@ mod tests {
             directory: "/work".to_owned(),
         };
 
-        let result = TopicServer::new(pool.into(), Detached, MockForge::new(), caller)
-            .assign(to("SBOM", Some("work"), None))
-            .await;
+        let result = TopicServer::new(
+            pool.into(),
+            Detached,
+            MockForge::new(),
+            caller,
+            Scopes::default(),
+        )
+        .assign(to("SBOM", Some("work"), None))
+        .await;
 
         assert!(matches!(result, Err(Refusal::AnonymousCaller)));
     }

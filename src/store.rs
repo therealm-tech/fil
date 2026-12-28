@@ -25,9 +25,22 @@ pub enum StoreError {
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct Topic {
     pub id: i64,
+    /// Empty outside every scope.
+    pub scope: String,
     pub name: String,
     pub goal: String,
     pub note: Option<String>,
+}
+
+impl Topic {
+    /// The name the user sees where the topics of every scope are side by side.
+    pub fn full_name(&self) -> String {
+        if self.scope.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{} · {}", self.scope, self.name)
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, FromRow)]
@@ -94,8 +107,14 @@ impl Store {
         Ok(Self { pool })
     }
 
-    pub async fn create_topic(&self, name: &TopicName, goal: &str) -> Result<(), StoreError> {
-        sqlx::query("INSERT INTO topics (name, goal) VALUES (?, ?)")
+    pub async fn create_topic(
+        &self,
+        scope: &str,
+        name: &TopicName,
+        goal: &str,
+    ) -> Result<(), StoreError> {
+        sqlx::query("INSERT INTO topics (scope, name, goal) VALUES (?, ?, ?)")
+            .bind(scope)
             .bind(name.as_str())
             .bind(goal)
             .execute(&self.pool)
@@ -107,24 +126,36 @@ impl Store {
         Ok(())
     }
 
-    pub async fn topics(&self) -> Result<Vec<TopicSummary>, StoreError> {
+    pub async fn topics(&self, scope: &str) -> Result<Vec<TopicSummary>, StoreError> {
         Ok(sqlx::query_as(include_str!("../queries/list_topics.sql"))
+            .bind(scope)
             .fetch_all(&self.pool)
             .await?)
     }
 
-    pub async fn topic(&self, name: &TopicName) -> Result<Option<Topic>, StoreError> {
-        Ok(
-            sqlx::query_as("SELECT id, name, goal, note FROM topics WHERE name = ?")
-                .bind(name.as_str())
-                .fetch_optional(&self.pool)
-                .await?,
+    /// Puts a topic in a scope, unless its name is taken there.
+    pub async fn move_topic(&self, topic: &Topic, scope: &str) -> Result<(), StoreError> {
+        sqlx::query("UPDATE OR IGNORE topics SET scope = ? WHERE id = ?")
+            .bind(scope)
+            .bind(topic.id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn topic(&self, scope: &str, name: &TopicName) -> Result<Option<Topic>, StoreError> {
+        Ok(sqlx::query_as(
+            "SELECT id, scope, name, goal, note FROM topics WHERE scope = ? AND name = ?",
         )
+        .bind(scope)
+        .bind(name.as_str())
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     pub async fn topic_of(&self, session: &str) -> Result<Option<Topic>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT topics.id, topics.name, topics.goal, topics.note FROM topics \
+            "SELECT topics.id, topics.scope, topics.name, topics.goal, topics.note FROM topics \
              INNER JOIN sessions ON topics.id = sessions.topic_id WHERE sessions.id = ?",
         )
         .bind(session)
@@ -175,6 +206,21 @@ impl Store {
         )
         .bind(topic.id)
         .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The topic a pull request is in.
+    pub async fn topic_of_pull_request(
+        &self,
+        url: &PullRequestUrl,
+    ) -> Result<Option<Topic>, StoreError> {
+        Ok(sqlx::query_as(
+            "SELECT topics.id, topics.scope, topics.name, topics.goal, topics.note FROM topics \
+             INNER JOIN topic_pull_requests ON topics.id = topic_pull_requests.topic_id \
+             WHERE topic_pull_requests.url = ?",
+        )
+        .bind(url.as_str())
+        .fetch_optional(&self.pool)
         .await?)
     }
 
@@ -250,11 +296,46 @@ mod tests {
     #[sqlx::test]
     async fn refuses_a_second_topic_whose_name_differs_only_by_case(pool: SqlitePool) {
         let store = Store::from(pool);
-        store.create_topic(&name("SBOM"), "").await.unwrap();
+        store.create_topic("", &name("SBOM"), "").await.unwrap();
 
-        let result = store.create_topic(&name("sbom"), "").await;
+        let result = store.create_topic("", &name("sbom"), "").await;
 
         assert!(matches!(result, Err(StoreError::TopicExists(_))));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn keeps_everything_when_scopes_are_introduced(pool: SqlitePool) {
+        let before: Vec<_> = MIGRATIONS.iter().filter(|m| m.version < 4).collect();
+        for migration in before {
+            sqlx::raw_sql(migration.sql.clone())
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::raw_sql(
+            "INSERT INTO topics (id, name, goal, note) VALUES (7, 'SBOM', 'ship them', 'half'); \
+             INSERT INTO sessions VALUES ('s1', 7, 'shared CI', '/work', 'opus', 1); \
+             INSERT INTO pull_requests VALUES (1, 'https://github.com/o/r/pull/1', 's1', NULL);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let scopes = MIGRATIONS.iter().find(|m| m.version == 4).unwrap();
+
+        sqlx::raw_sql(scopes.sql.clone())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let store = Store::from(pool);
+        let topic = store.topic("", &name("sbom")).await.unwrap().unwrap();
+        assert_eq!((topic.id, topic.note.as_deref()), (7, Some("half")));
+        let session = &store.sessions(&topic).await.unwrap()[0];
+        assert_eq!(
+            (session.model.as_deref(), session.reopen),
+            (Some("opus"), true)
+        );
+        assert_eq!(store.pull_requests(&topic).await.unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -263,11 +344,15 @@ mod tests {
         let path = directory.path().join("missing/fil.db");
         let first = Store::open(&path).await.unwrap();
         first
-            .create_topic(&name("SBOM"), "ship them")
+            .create_topic("", &name("SBOM"), "ship them")
             .await
             .unwrap();
 
-        let topic = Store::open(&path).await.unwrap().topic(&name("SBOM")).await;
+        let topic = Store::open(&path)
+            .await
+            .unwrap()
+            .topic("", &name("SBOM"))
+            .await;
 
         assert_eq!(topic.unwrap().unwrap().goal, "ship them");
     }
