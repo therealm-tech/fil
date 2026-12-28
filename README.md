@@ -54,6 +54,15 @@ in a directory of your `PATH`:
 | macOS, Apple silicon | `fil-aarch64-apple-darwin.tar.gz` |
 | Windows, x64 | `fil-x86_64-pc-windows-msvc.tar.gz` |
 
+Check that this repository built the archive you downloaded:
+
+```sh
+gh attestation verify fil-aarch64-apple-darwin.tar.gz --repo therealm-tech/fil
+```
+
+The attestation also ships with the release, as `fil-<version>.sigstore.json`, to pass with
+`--bundle`. The dependencies of fil are listed in `fil-<version>.cdx.json`, a CycloneDX SBOM.
+
 Or build it, with [mise](https://mise.jdx.dev/installing-mise.html), which installs the Rust
 toolchain:
 
