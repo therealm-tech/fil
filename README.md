@@ -31,7 +31,10 @@ back days later, from any session.
 - macOS or Linux.
 - [mise](https://mise.jdx.dev/installing-mise.html), which installs the Rust toolchain.
 - [Claude Code](https://docs.claude.com/en/docs/claude-code).
-- [GitHub CLI](https://cli.github.com), signed in, to read the state of pull requests.
+- [GitHub CLI](https://cli.github.com) and [GitLab CLI](https://gitlab.com/gitlab-org/cli), for the
+  forges you use, signed in, to read the state of pull requests and merge requests. For a GitLab
+  other than gitlab.com, sign in with `glab auth login --hostname <host>`: fil ignores
+  `GITLAB_TOKEN` there.
 - [herdr](https://herdr.dev), with its Claude Code integration, to open and close sessions. Without
   it, fil only keeps track of them.
 

@@ -19,7 +19,7 @@ use tracing_subscriber::EnvFilter;
 use crate::backend::herdr::Herdr;
 use crate::backend::{Backend, Detached};
 use crate::config::{BackendKind, Cli, Command, LogFormat, McpArgs};
-use crate::forge::GitHub;
+use crate::forge::Forges;
 use crate::hook::ToolUse;
 use crate::scope::Scopes;
 use crate::server::{Caller, TopicServer};
@@ -74,7 +74,7 @@ async fn serve_mcp(
         directory: std::env::current_dir()?.display().to_string(),
     };
     tracing::debug!(session = ?caller.session, directory = %caller.directory, "serving MCP");
-    let server = TopicServer::new(store, backend, GitHub, caller, Scopes::new(args.scopes));
+    let server = TopicServer::new(store, backend, Forges, caller, Scopes::new(args.scopes));
     server.adopt().await?;
     let service = server.serve(rmcp::transport::stdio()).await?;
     let mut interrupt = signal(SignalKind::interrupt())?;

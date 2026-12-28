@@ -5,6 +5,14 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PullRequestUrl(String);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeRequest {
+    pub host: String,
+    /// Its path, groups included.
+    pub project: String,
+    pub number: String,
+}
+
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("`{0}` is not the URL of a pull request")]
 pub struct InvalidUrl(String);
@@ -51,6 +59,19 @@ impl PullRequestUrl {
     }
 }
 
+impl PullRequestUrl {
+    /// What names it on GitLab, when that is where it is.
+    pub fn merge_request(&self) -> Option<MergeRequest> {
+        let (project, number) = self.0.split_once("/-/merge_requests/")?;
+        let (host, project) = project.strip_prefix("https://")?.split_once('/')?;
+        Some(MergeRequest {
+            host: host.to_owned(),
+            project: project.to_owned(),
+            number: number.to_owned(),
+        })
+    }
+}
+
 impl fmt::Display for PullRequestUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -90,6 +111,24 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn tells_a_merge_request_from_a_pull_request() {
+        let gitlab = PullRequestUrl::parse("https://a.com/g/sub/p/-/merge_requests/12").unwrap();
+        let github = PullRequestUrl::parse("https://github.com/o/r/pull/4").unwrap();
+
+        let (merge_request, pull_request) = (gitlab.merge_request(), github.merge_request());
+
+        assert_eq!(
+            merge_request,
+            Some(MergeRequest {
+                host: "a.com".to_owned(),
+                project: "g/sub/p".to_owned(),
+                number: "12".to_owned(),
+            })
+        );
+        assert_eq!(pull_request, None);
     }
 
     #[test]
