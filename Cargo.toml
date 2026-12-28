@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Groups coding-agent sessions by topic, driven by the agents over MCP"
 repository = "https://github.com/therealm-tech/fil"
+license = "Apache-2.0"
 publish = false
 
 [dependencies]

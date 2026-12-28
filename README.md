@@ -248,3 +248,7 @@ Ask the agent, in a new session:
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).
