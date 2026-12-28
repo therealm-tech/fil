@@ -165,6 +165,8 @@ Ask the agent, in a new session:
 - "Which topics do I have?"
 - "Open a session in `~/src/api` to discuss its SBOM."
 - "Where are the pull requests of this topic?"
+- "Tell the other sessions of this topic that the API changed."
+- "Ask the API session which format it returns."
 - "Park this topic."
 - "Back to the SBOM rollout: where was I?"
 

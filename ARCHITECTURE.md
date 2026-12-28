@@ -60,6 +60,7 @@ topic and starts with none.
 | `pr_attach` | says which session takes care of a pull request, the calling one by default |
 | `session_start` | opens a session in any directory, and gives it a brief |
 | `session_resume` | reopens one closed session |
+| `session_send` | gives a message to the other sessions of a topic, or to some by id |
 
 A refused call says what to do instead: an unknown topic comes back with the existing ones. The
 agent corrects itself without asking the user.
@@ -90,6 +91,19 @@ worktree, is reported: the agent can create it again and resume the session.
 
 A session can stop on a question before it starts, typically whether to trust its directory. fil
 never answers: it reports that the user is needed, and a new session gets its brief afterwards.
+
+## Messages between sessions
+
+A message says which session wrote it, and that it is not the user speaking: the agent that reads it
+would otherwise take it for an instruction, or an approval, of theirs. It also says whether an answer
+is expected, and an answer never expects one, so that two agents do not keep a conversation going.
+
+Claude Code queues a message it gets while it works. One for a session that waits for the user goes
+once they have answered. An answer comes back as a message too, and the sender does not wait for it.
+
+`Herdr` types the message in the session, where the user may be writing. It reads the input box on the
+screen first, and has Claude Code stash a draft, which comes back once the message is gone. What
+cannot be stashed that way, such as a shell command, makes the message wait.
 
 ## Pull requests
 
@@ -157,7 +171,11 @@ be read has an unknown state: the topic is shown all the same.
 - An approved merge request reads as one without a review: GitLab only says what is missing.
 - Sessions are Claude Code's: `Herdr` starts no other agent.
 - A session open outside the backend, such as in another terminal, reads as closed.
-- A brief waiting for the user is lost if the session that wrote it closes first.
+- A brief or a message waiting for the user is lost if the session that wrote it closes first.
+- A message can mix with what the user types in the instant between the look at the input box and
+  its arrival.
+- Messages rely on the look of Claude Code's input box and on its `ctrl+s` shortcut. When fil does not
+  recognise the box, the message waits.
 - An agent that does not set `CLAUDE_CODE_SESSION_ID` can read topics, but cannot assign its own
   session.
 - A sub-agent shares its parent's server and id: what it does counts as its parent's.
