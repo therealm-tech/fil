@@ -30,8 +30,7 @@ back days later, from any session.
 
 ### Prerequisites
 
-- macOS or Linux.
-- [mise](https://mise.jdx.dev/installing-mise.html), which installs the Rust toolchain.
+- macOS, Linux or Windows.
 - [Claude Code](https://docs.claude.com/en/docs/claude-code).
 - [GitHub CLI](https://cli.github.com) and [GitLab CLI](https://gitlab.com/gitlab-org/cli), for the
   forges you use, signed in, to read the state of pull requests and merge requests. For a GitLab
@@ -42,6 +41,21 @@ back days later, from any session.
   only keeps track of them.
 
 ### Installation
+
+Download the archive of your platform from the
+[latest release](https://github.com/therealm-tech/fil/releases/latest), and put the `fil` it holds
+in a directory of your `PATH`:
+
+| Platform | Archive |
+| --- | --- |
+| Linux, x64 | `fil-x86_64-unknown-linux-musl.tar.gz` |
+| Linux, arm64 | `fil-aarch64-unknown-linux-musl.tar.gz` |
+| macOS, Intel | `fil-x86_64-apple-darwin.tar.gz` |
+| macOS, Apple silicon | `fil-aarch64-apple-darwin.tar.gz` |
+| Windows, x64 | `fil-x86_64-pc-windows-msvc.tar.gz` |
+
+Or build it, with [mise](https://mise.jdx.dev/installing-mise.html), which installs the Rust
+toolchain:
 
 ```sh
 git clone https://github.com/therealm-tech/fil.git
@@ -63,7 +77,8 @@ mise install
 mise exec -- task install
 ```
 
-Then declare it to Claude Code, for every project:
+The build lands in `~/.cargo/bin`. Then declare fil to Claude Code, for every project, with the path
+you installed it at:
 
 ```sh
 claude mcp add --scope user fil --env FIL_BACKEND=herdr -- ~/.cargo/bin/fil mcp

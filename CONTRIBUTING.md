@@ -71,7 +71,8 @@ the same hooks. `sqlfluff fix` and `cargo fmt` fix most formatting findings.
 | Workflow | Purpose | Reproduce locally |
 | --- | --- | --- |
 | [`quality.yaml`](.github/workflows/quality.yaml) | hooks and tests | `task lint`, `task test` |
-| [`build.yaml`](.github/workflows/build.yaml) | Windows binary, on `main` and `v*` tags only | `task build`, on Windows |
+| [`build.yaml`](.github/workflows/build.yaml) | the binaries a release ships, and the tests on Windows; not on pull requests, since it takes five runners | `task build`, or `task build:static -- --target x86_64-unknown-linux-musl` on Linux |
+| [`release.yaml`](.github/workflows/release.yaml) | publishes a release from a `v*` tag | — |
 | [`security.yaml`](.github/workflows/security.yaml) | known vulnerabilities and secrets | `trivy fs --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .` |
 | [`renovate.yaml`](.github/workflows/renovate.yaml) | daily dependency pull requests, with the `RENOVATE_TOKEN` secret | — |
 | [`coverage.yaml`](.github/workflows/coverage.yaml) | coverage report, not required | `task coverage` |
@@ -85,3 +86,19 @@ fail without a change to the code.
 - Imperative, lowercase commit subjects, as in `git log --oneline`; the pull request title follows
   the same style.
 - A pull request carries one change, with its tests and documentation, and a green CI.
+- It has one label among the categories of [`.github/release.yaml`](.github/release.yaml), which
+  sorts the release notes, and `breaking` as well when it breaks something.
+
+## Releasing
+
+A maintainer cuts a release from an up-to-date `main`:
+
+```sh
+task release -- app --minor
+```
+
+It takes a version, or one of `--major`, `--minor` and `--patch`; `--dry-run` only says what it
+would do. It bumps `Cargo.toml`, commits, tags, and asks before pushing. The tag makes
+[`release.yaml`](.github/workflows/release.yaml) build the binaries and create the GitHub release; a
+prerelease such as `1.0.0-rc1` stops at the binaries, kept as artifacts of the run. This script is
+the only supported way to release.

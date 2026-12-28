@@ -1349,6 +1349,7 @@ mod tests {
     use crate::backend::{Detached, MockBackend};
     use crate::forge::{MockForge, PullRequest};
     use crate::pull_request::testing::url;
+    use crate::scope::testing::{absolute, rule};
 
     fn server(pool: &SqlitePool, session: &str) -> TopicServer<Detached, MockForge> {
         with_backend(pool, session, Detached)
@@ -1359,7 +1360,10 @@ mod tests {
         session: &str,
         backend: B,
     ) -> TopicServer<B, MockForge> {
-        let caller = Caller::new(Some(session.to_owned()), format!("/work/{session}"));
+        let caller = Caller::new(
+            Some(session.to_owned()),
+            absolute(&format!("/work/{session}")),
+        );
         TopicServer::new(
             pool.clone().into(),
             backend,
@@ -1405,7 +1409,7 @@ mod tests {
             [SessionView {
                 id: "s1".to_owned(),
                 title: "shared CI".to_owned(),
-                directory: "/work/s1".to_owned(),
+                directory: absolute("/work/s1"),
                 state: SessionState::Unknown,
                 current: true,
             }]
@@ -1425,7 +1429,7 @@ mod tests {
             .topic;
 
         assert_eq!(view.sessions[0].title, "work of s1");
-        assert_eq!(view.sessions[0].directory, "/work/s1");
+        assert_eq!(view.sessions[0].directory, absolute("/work/s1"));
         assert!(!view.sessions[0].current);
     }
 
@@ -1453,7 +1457,7 @@ mod tests {
     }
 
     fn with_forge(pool: &SqlitePool, forge: MockForge) -> TopicServer<Detached, MockForge> {
-        let caller = Caller::new(Some("s1".to_owned()), "/work/s1".to_owned());
+        let caller = Caller::new(Some("s1".to_owned()), absolute("/work/s1"));
         TopicServer::new(
             pool.clone().into(),
             Detached,
@@ -1619,8 +1623,9 @@ mod tests {
         directory: &str,
         backend: B,
     ) -> TopicServer<B, MockForge> {
-        let caller = Caller::new(Some(session.to_owned()), directory.to_owned());
-        let rules = ["work=/work", "home=/home"].map(|rule| rule.parse().unwrap());
+        let caller = Caller::new(Some(session.to_owned()), absolute(directory));
+        let rules =
+            [rule("work", "/work"), rule("home", "/home")].map(|rule| rule.parse().unwrap());
         TopicServer::new(
             pool.clone().into(),
             backend,
@@ -1698,7 +1703,10 @@ mod tests {
                 directory: directory.to_owned(),
                 state: SessionState::Waiting,
             };
-            let sessions = vec![open("s1", "/work/api"), open("s2", "/home/blog")];
+            let sessions = vec![
+                open("s1", &absolute("/work/api")),
+                open("s2", &absolute("/home/blog")),
+            ];
             Box::pin(async { Ok(sessions) })
         });
         backend
@@ -1737,8 +1745,8 @@ mod tests {
             .await
             .unwrap();
         let scopes = Scopes::new(vec![
-            "home=/".parse().unwrap(),
-            "work=/work".parse().unwrap(),
+            rule("home", "/").parse().unwrap(),
+            rule("work", "/work").parse().unwrap(),
         ]);
         let server = TopicServer {
             scopes: Arc::new(scopes),
@@ -1786,7 +1794,8 @@ mod tests {
         for (session, name) in [("s1", "All"), ("s2", "Mixed"), ("s3", "Mixed")] {
             assigned(&pool, session, name).await;
         }
-        sqlx::query("UPDATE sessions SET directory = '/home/blog' WHERE id = 's3'")
+        sqlx::query("UPDATE sessions SET directory = ? WHERE id = 's3'")
+            .bind(absolute("/home/blog"))
             .execute(&pool)
             .await
             .unwrap();
@@ -2182,7 +2191,8 @@ mod tests {
         for id in ["s1", "s2"] {
             assigned(pool, id, "SBOM").await;
         }
-        sqlx::query("UPDATE sessions SET directory = '/'")
+        sqlx::query("UPDATE sessions SET directory = ?")
+            .bind(absolute("/"))
             .execute(pool)
             .await
             .unwrap();
@@ -2211,7 +2221,7 @@ mod tests {
     fn brief(topic: Option<&str>) -> StartParams {
         StartParams {
             title: "deployment".to_owned(),
-            directory: "/".to_owned(),
+            directory: absolute("/"),
             brief: "deploy it".to_owned(),
             topic: topic.map(ToOwned::to_owned),
             model: Some("opus".to_owned()),
@@ -2328,7 +2338,7 @@ mod tests {
             id: id.to_owned(),
             agent: AgentKind::Pi,
             title: None,
-            directory: "/".to_owned(),
+            directory: absolute("/"),
             state: SessionState::Waiting,
         }
     }
