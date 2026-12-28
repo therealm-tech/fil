@@ -195,8 +195,8 @@ hides the rows left empty:
 
 | Colour | Name | Meaning |
 | --- | --- | --- |
-| red | `failing` | checks fail |
-| orange | `waiting` | checks run, conflicts, or changes requested |
+| red | `failing` | checks fail, or conflicts |
+| orange | `waiting` | checks run, or changes requested |
 | green | `passing` | checks pass |
 | none | | no checks, or state unknown |
 

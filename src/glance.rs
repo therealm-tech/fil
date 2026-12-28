@@ -32,8 +32,9 @@ fn health(read: Option<&PullRequest>) -> Option<Health> {
         PullRequestState::Draft | PullRequestState::Open => {}
     }
     Some(match read.checks {
+        _ if read.conflicts => Health::Failing,
         Some(Checks::Failing) => Health::Failing,
-        _ if read.conflicts || read.review == Some(Review::ChangesRequested) => Health::Waiting,
+        _ if read.review == Some(Review::ChangesRequested) => Health::Waiting,
         Some(Checks::Pending) => Health::Waiting,
         Some(Checks::Passing) => Health::Passing,
         None => Health::Unknown,
@@ -241,14 +242,9 @@ mod tests {
 
     #[test]
     fn what_presses_the_most_comes_first() {
-        let conflicting = PullRequest {
-            conflicts: true,
-            ..opened(Some(Checks::Passing))
-        };
-
         let (session, topic) = shown(vec![
             opened(Some(Checks::Passing)),
-            conflicting,
+            opened(Some(Checks::Pending)),
             opened(Some(Checks::Failing)),
         ]);
 
@@ -268,6 +264,22 @@ mod tests {
                 waiting: 1,
             })
         );
+    }
+
+    #[test]
+    fn passing_checks_do_not_hide_what_holds_a_pull_request() {
+        let conflicting = PullRequest {
+            conflicts: true,
+            ..opened(Some(Checks::Passing))
+        };
+        let disputed = PullRequest {
+            review: Some(Review::ChangesRequested),
+            ..opened(Some(Checks::Passing))
+        };
+
+        let health = [conflicting, disputed].map(|read| health(Some(&read)));
+
+        assert_eq!(health, [Some(Health::Failing), Some(Health::Waiting)]);
     }
 
     #[test]

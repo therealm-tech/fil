@@ -76,8 +76,9 @@ pub enum Told {
 /// How a pull request is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Health {
+    /// Its checks fail, or it conflicts with its base.
     Failing,
-    /// Its checks run, or something other than them holds it.
+    /// Its checks run, or a review asks for changes.
     Waiting,
     /// Nothing says how it is doing.
     Unknown,
