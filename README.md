@@ -128,6 +128,34 @@ does everything when `FIL_SCOPES` is not set.
 The first session of a scope brings in the topics that already existed, when all their sessions
 belong there.
 
+#### Pull requests in the side bar
+
+fil gives herdr a line for each session and each topic, named `$prs`. Add it to the rows of
+`~/.config/herdr/config.toml`:
+
+```toml
+[ui.sidebar.spaces]
+rows = [["state_icon", "workspace"], ["branch", "git_status"], ["$prs"]]
+
+[ui.sidebar.agents]
+rows = [["state_icon", "machine", "workspace", "tab"], ["agent"], ["$prs"]]
+```
+
+```sh
+herdr server reload-config
+```
+
+A session shows the open pull requests it takes care of, such as `#14 ✗ !8 …`, and a topic sums
+them up, such as `4 PRs · 1 ✗`:
+
+| Mark | Meaning |
+| --- | --- |
+| `✗` | checks fail |
+| `⚠` | conflicts, or changes requested |
+| `…` | checks run |
+| `✓` | checks pass |
+| `?` | state unknown |
+
 ### Usage
 
 Ask the agent, in a new session:

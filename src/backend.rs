@@ -66,6 +66,16 @@ pub enum Placed {
     NotDisplayed,
 }
 
+/// What the user sees at a glance. A line left out is removed from where it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Glance {
+    pub session: String,
+    /// The line beside the session.
+    pub line: Option<String>,
+    /// The topic of the session, by its full name, and the line beside it.
+    pub topic: Option<(String, Option<String>)>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BackendError {
     #[error(
@@ -109,6 +119,10 @@ pub trait Backend: Send + Sync {
     /// Gives a message to a session whose turn is over, and returns once the agent works on it.
     fn send(&self, session: String, message: String) -> impl Future<Output = Outcome<()>> + Send;
 
+    /// Shows a line beside a session and its topic. It goes away by itself when it is not shown again
+    /// within a few minutes, rather than lie about a session whose server is gone.
+    fn glance(&self, glance: Glance) -> impl Future<Output = Outcome<()>> + Send;
+
     /// Closes a session, and nothing displayed beside it.
     fn close(&self, session: String) -> impl Future<Output = Outcome<()>> + Send;
 }
@@ -146,6 +160,10 @@ impl Backend for Detached {
     }
 
     fn send(&self, _session: String, _message: String) -> impl Future<Output = Outcome<()>> + Send {
+        ready(Err(BackendError::Unsupported))
+    }
+
+    fn glance(&self, _glance: Glance) -> impl Future<Output = Outcome<()>> + Send {
         ready(Err(BackendError::Unsupported))
     }
 

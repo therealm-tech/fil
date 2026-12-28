@@ -1,6 +1,7 @@
 mod backend;
 mod config;
 mod forge;
+mod glance;
 mod hook;
 mod pull_request;
 mod scope;
@@ -76,6 +77,9 @@ async fn serve_mcp(
     tracing::debug!(session = ?caller.session, directory = %caller.directory, "serving MCP");
     let server = TopicServer::new(store, backend, Forges, caller, Scopes::new(args.scopes));
     server.adopt().await?;
+    if let Some(watch) = server.watch() {
+        tokio::spawn(watch.run());
+    }
     let service = server.serve(rmcp::transport::stdio()).await?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;

@@ -40,6 +40,8 @@ flowchart LR
 - **Forge** ([`src/forge.rs`](src/forge.rs)): the trait through which fil reads the title, checks,
   review and conflicts of pull requests. `Forges` asks GitHub with `gh`, and each GitLab instance
   with `glab`, at the same time and for several of them per request.
+- **Glance** ([`src/glance.rs`](src/glance.rs)): the lines about pull requests that the user sees
+  beside sessions and topics.
 
 ## The contract with the agent
 
@@ -95,6 +97,12 @@ A pull request belongs to the session that opened it, and so to the topic of tha
 recorded even while the session has no topic, and follows it into one. One that a session did not
 open, such as a bot's, is handed to it with `pr_attach`. Attached to a topic from a session outside
 it, a pull request belongs to the topic alone.
+
+The server of each session keeps two lines up to date for the user: the open pull requests of the
+session, and a summary of its topic. It looks for new ones every ten seconds, and reads their state
+every two minutes. The lines expire by themselves, so none outlives the server that wrote it by
+more than five minutes. No process runs beside the sessions, and a topic without an open session has
+no line.
 
 Only the URL is stored. The rest is read each time a topic is shown, and a pull request that cannot
 be read has an unknown state: the topic is shown all the same.
