@@ -1,5 +1,7 @@
 # fil
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/therealm-tech/fil/badge)](https://scorecard.dev/viewer/?uri=github.com/therealm-tech/fil)
+
 Groups coding-agent sessions by topic, driven by the agents themselves over MCP.
 
 ## Description
