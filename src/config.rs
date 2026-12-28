@@ -105,6 +105,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::scope::testing::rule;
 
     #[test]
     fn an_explicit_database_wins_over_the_data_directory() {
@@ -117,7 +118,9 @@ mod tests {
 
     #[test]
     fn scopes_are_separated_by_commas() {
-        let cli = Cli::parse_from(["fil", "mcp", "--scope=work=/src,home=/perso"]);
+        let scopes = [rule("work", "/src"), rule("home", "/perso")].join(",");
+
+        let cli = Cli::parse_from(["fil", "mcp", "--scope", &scopes]);
 
         let Command::Mcp(args) = cli.command else {
             panic!("not the mcp command");

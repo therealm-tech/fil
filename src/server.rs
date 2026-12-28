@@ -1349,6 +1349,7 @@ mod tests {
     use crate::backend::{Detached, MockBackend};
     use crate::forge::{MockForge, PullRequest};
     use crate::pull_request::testing::url;
+    use crate::scope::testing::{absolute, rule};
 
     fn server(pool: &SqlitePool, session: &str) -> TopicServer<Detached, MockForge> {
         with_backend(pool, session, Detached)
@@ -1619,8 +1620,9 @@ mod tests {
         directory: &str,
         backend: B,
     ) -> TopicServer<B, MockForge> {
-        let caller = Caller::new(Some(session.to_owned()), directory.to_owned());
-        let rules = ["work=/work", "home=/home"].map(|rule| rule.parse().unwrap());
+        let caller = Caller::new(Some(session.to_owned()), absolute(directory));
+        let rules =
+            [rule("work", "/work"), rule("home", "/home")].map(|rule| rule.parse().unwrap());
         TopicServer::new(
             pool.clone().into(),
             backend,
@@ -1698,7 +1700,10 @@ mod tests {
                 directory: directory.to_owned(),
                 state: SessionState::Waiting,
             };
-            let sessions = vec![open("s1", "/work/api"), open("s2", "/home/blog")];
+            let sessions = vec![
+                open("s1", &absolute("/work/api")),
+                open("s2", &absolute("/home/blog")),
+            ];
             Box::pin(async { Ok(sessions) })
         });
         backend
@@ -1737,8 +1742,8 @@ mod tests {
             .await
             .unwrap();
         let scopes = Scopes::new(vec![
-            "home=/".parse().unwrap(),
-            "work=/work".parse().unwrap(),
+            rule("home", "/").parse().unwrap(),
+            rule("work", "/work").parse().unwrap(),
         ]);
         let server = TopicServer {
             scopes: Arc::new(scopes),

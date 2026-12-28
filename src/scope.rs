@@ -75,7 +75,22 @@ impl Scopes {
 }
 
 #[cfg(test)]
+pub mod testing {
+    /// `/work` has no drive on Windows, so it is not absolute there.
+    pub fn absolute(path: &str) -> String {
+        let drive = if cfg!(windows) { "C:" } else { "" };
+        format!("{drive}{path}")
+    }
+
+    /// The rule that puts a directory in a scope.
+    pub fn rule(name: &str, directory: &str) -> String {
+        format!("{name}={}", absolute(directory))
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::testing::{absolute, rule};
     use super::*;
 
     fn scopes(rules: &[&str]) -> Scopes {
@@ -84,7 +99,11 @@ mod tests {
 
     #[test]
     fn a_directory_belongs_to_the_scope_that_holds_it_most_closely() {
-        let scopes = scopes(&["work=/src", "client=/src/client", "work=/notes"]);
+        let scopes = scopes(&[
+            &rule("work", "/src"),
+            &rule("client", "/src/client"),
+            &rule("work", "/notes"),
+        ]);
         let cases = [
             ("/src", Some("work")),
             ("/src/api", Some("work")),
@@ -94,7 +113,7 @@ mod tests {
             ("/home", None),
         ];
         for (directory, expected) in cases {
-            let scope = scopes.of(directory);
+            let scope = scopes.of(&absolute(directory));
 
             assert_eq!(scope, expected, "{directory}");
         }
@@ -122,7 +141,7 @@ mod tests {
         let rule: ScopeRule = "work=~/no/such/directory".parse().unwrap();
 
         let home = std::env::home_dir().unwrap();
-        assert_eq!(rule.directory, home.join("no/such/directory"));
+        assert_eq!(rule.directory, resolved(&home.join("no/such/directory")));
     }
 
     #[test]
