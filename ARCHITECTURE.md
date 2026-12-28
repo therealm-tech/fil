@@ -19,7 +19,7 @@ flowchart LR
   backend -->|runs its command| herdr[herdr]
   agent1 -.->|after each command| hook[fil hook]
   hook -->|records opened pull requests| db
-  fil1 -->|reads pull requests with gh| github[GitHub]
+  fil1 -->|reads pull requests with gh and glab| forges[GitHub, GitLab]
 ```
 
 ## Components
@@ -38,7 +38,8 @@ flowchart LR
 - **Hook** ([`src/hook.rs`](src/hook.rs)): finds, in what Claude Code reports of a command, the pull
   requests it opened.
 - **Forge** ([`src/forge.rs`](src/forge.rs)): the trait through which fil reads the title, checks,
-  review and conflicts of pull requests. `GitHub` asks for all those of a topic in one `gh` request.
+  review and conflicts of pull requests. `Forges` asks GitHub with `gh`, and each GitLab instance
+  with `glab`, at the same time and for several of them per request.
 
 ## The contract with the agent
 
@@ -122,6 +123,8 @@ be read has an unknown state: the topic is shown all the same.
   has no reason to. Claude Code gives the hook the session of the user in both cases.
 - **The database holds only sessions that have a topic.** The others are read from the backend when
   asked for, so any open session can be assigned, from any other, under the title its tab shows.
+- **`GITLAB_TOKEN` only goes to gitlab.com.** `glab` sends it to any host it is asked about, instead of
+  the token it holds for that host. fil hides it from `glab` for every other instance.
 - **herdr agents carry a name made from the session id.** herdr learns the id itself from a hook,
   which has not run while the agent asks to trust its directory. The name identifies the session
   meanwhile.
@@ -142,7 +145,8 @@ be read has an unknown state: the topic is shown all the same.
   of the user can read.
 - The hook sees `gh pr create` and `glab mr create`, run in the foreground. A pull request opened
   another way joins a topic with `pr_attach`.
-- GitLab merge requests, and pull requests outside github.com, are listed with an unknown state.
+- Pull requests of a GitHub other than github.com are listed with an unknown state.
+- An approved merge request reads as one without a review: GitLab only says what is missing.
 - Sessions are Claude Code's: `Herdr` starts no other agent.
 - A session open outside the backend, such as in another terminal, reads as closed.
 - A brief waiting for the user is lost if the session that wrote it closes first.

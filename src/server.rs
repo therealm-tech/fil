@@ -1053,15 +1053,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             .iter()
             .filter_map(|opened| PullRequestUrl::parse(&opened.url).ok())
             .collect();
-        // A topic is worth showing without the network.
-        let mut read = self
-            .forge
-            .pull_requests(urls)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "pull requests not read");
-                HashMap::new()
-            });
+        let mut read = self.forge.pull_requests(urls).await;
         Ok(opened
             .into_iter()
             .map(|opened| {
@@ -1106,7 +1098,7 @@ mod tests {
 
     use super::*;
     use crate::backend::{Detached, MockBackend};
-    use crate::forge::{ForgeError, MockForge, PullRequest};
+    use crate::forge::{MockForge, PullRequest};
 
     fn server(pool: &SqlitePool, session: &str) -> TopicServer<Detached, MockForge> {
         with_backend(pool, session, Detached)
@@ -1231,7 +1223,7 @@ mod tests {
         let mut forge = MockForge::new();
         forge
             .expect_pull_requests()
-            .returning(|_| Box::pin(async { Err(ForgeError::Unreadable("offline".to_owned())) }));
+            .returning(|_| Box::pin(async { HashMap::new() }));
         forge
     }
 
@@ -1264,7 +1256,7 @@ mod tests {
                 review: None,
                 conflicts: false,
             };
-            Box::pin(async move { Ok(urls.into_iter().map(|url| (url, read.clone())).collect()) })
+            Box::pin(async move { urls.into_iter().map(|url| (url, read.clone())).collect() })
         });
 
         let view = with_forge(&pool, forge).show(None).await.unwrap();
