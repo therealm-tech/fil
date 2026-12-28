@@ -1,5 +1,6 @@
 //! What the user sees of pull requests without asking: a short list under each session, and a
-//! summary under its topic. Each session keeps its own up to date for as long as its server runs.
+//! summary under its topic. Each session keeps its own up to date for as long as its server runs, and
+//! sees that it has a name.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -7,7 +8,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::backend::{Backend, BackendError, Glance, Health, Item, Summary};
+use crate::backend::{Backend, BackendError, Glance, Group, Health, Item, Summary};
 use crate::forge::{Checks, Forge, PullRequest, PullRequestState, Review};
 use crate::pull_request::PullRequestUrl;
 use crate::store::{Opened, Store, StoreError};
@@ -103,7 +104,7 @@ fn of_topic(urls: &[PullRequestUrl], read: &Read) -> Option<Summary> {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Shown {
     session: Vec<PullRequestUrl>,
-    topic: Option<(String, Vec<PullRequestUrl>)>,
+    topic: Option<(Group, Vec<PullRequestUrl>)>,
 }
 
 pub struct Watch<B, F> {
@@ -127,7 +128,11 @@ impl<B: Backend, F: Forge> Watch<B, F> {
         let mut last = Shown::default();
         let mut read_at = None::<Instant>;
         let mut waiting = None;
+        let mut named = false;
         loop {
+            if !named {
+                named = self.name().await;
+            }
             match self.shown().await {
                 Ok(shown) => {
                     let due = read_at.is_none_or(|at| at.elapsed() >= REFRESH);
@@ -151,12 +156,31 @@ impl<B: Backend, F: Forge> Watch<B, F> {
         }
     }
 
+    /// Whether the session has a name. It may take a few turns: the agent finds its own from what the
+    /// user asks.
+    async fn name(&self) -> bool {
+        let title = match self.store.session(&self.session).await {
+            Ok(session) => session.map(|session| session.title),
+            Err(error) => {
+                tracing::debug!(%error, "title not read");
+                return false;
+            }
+        };
+        self.backend
+            .name(self.session.clone(), title)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(%error, "session not named");
+                false
+            })
+    }
+
     async fn shown(&self) -> Result<Shown, StoreError> {
         let session = urls(&self.store.pull_requests_of_session(&self.session).await?);
         let topic = match self.store.topic_of(&self.session).await? {
             Some(topic) => {
                 let opened = self.store.pull_requests(&topic).await?;
-                Some((topic.full_name(), urls(&opened)))
+                Some((topic.group(), urls(&opened)))
             }
             None => None,
         };
@@ -348,6 +372,9 @@ mod tests {
         });
         let (sender, mut glances) = mpsc::unbounded_channel();
         let mut backend = MockBackend::new();
+        backend
+            .expect_name()
+            .returning(|_, _| Box::pin(async { Ok(true) }));
         backend.expect_glance().returning(move |glance| {
             sender.send(glance).unwrap();
             Box::pin(async { Ok(()) })
@@ -365,7 +392,10 @@ mod tests {
             session: "s1".to_owned(),
             pull_requests: vec![item("r#1", Health::Unknown)],
             topic: Some((
-                "work · SBOM".to_owned(),
+                Group {
+                    scope: "work".to_owned(),
+                    name: "SBOM".to_owned(),
+                },
                 Some(Summary {
                     open: 2,
                     failing: 0,
@@ -374,6 +404,40 @@ mod tests {
             )),
         };
         assert_eq!(glances.recv().await, Some(expected));
+    }
+
+    #[sqlx::test]
+    async fn a_session_is_named_after_its_title_until_it_has_a_name(pool: SqlitePool) {
+        let store = Store::from(pool);
+        let name = TopicName::parse("SBOM").unwrap();
+        store.create_topic("", &name, "").await.unwrap();
+        let topic = store.topic("", &name).await.unwrap().unwrap();
+        let session = Session {
+            id: "s1".to_owned(),
+            topic_id: topic.id,
+            agent: AgentKind::ClaudeCode,
+            title: "shared CI".to_owned(),
+            directory: "/".to_owned(),
+            model: None,
+            reopen: false,
+        };
+        store.save_session(&session).await.unwrap();
+        let mut backend = MockBackend::new();
+        backend
+            .expect_name()
+            .withf(|session, title| session == "s1" && title.as_deref() == Some("shared CI"))
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(true) }));
+        let watch = Watch {
+            store,
+            backend: Arc::new(backend),
+            forge: Arc::new(MockForge::new()),
+            session: "s1".to_owned(),
+        };
+
+        let named = watch.name().await;
+
+        assert!(named);
     }
 
     #[sqlx::test]

@@ -33,6 +33,14 @@ pub enum SessionState {
     Unknown,
 }
 
+/// A topic, as sessions are grouped by it. Two scopes may each have one of the same name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// Empty outside every scope.
+    pub scope: String,
+    pub name: String,
+}
+
 /// A session the backend displays, whether fil opened it or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenSession {
@@ -55,7 +63,7 @@ pub struct Launch {
     pub session: String,
     pub agent: AgentKind,
     /// The sessions of one topic are displayed together.
-    pub topic: Option<String>,
+    pub topic: Option<Group>,
     pub title: String,
     pub directory: String,
     pub model: Option<String>,
@@ -115,8 +123,8 @@ pub struct Glance {
     pub session: String,
     /// The pull requests to list under the session, at most five.
     pub pull_requests: Vec<Item>,
-    /// The topic of the session, by its full name, and what to say under it.
-    pub topic: Option<(String, Option<Summary>)>,
+    /// The topic of the session, and what to say under it.
+    pub topic: Option<(Group, Option<Summary>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -152,9 +160,17 @@ pub trait Backend: Send + Sync {
     fn place(
         &self,
         session: String,
-        topic: String,
+        topic: Group,
         title: String,
     ) -> impl Future<Output = Outcome<Placed>> + Send;
+
+    /// Names a session after `title`, or else what its agent says it works on, unless the user reads
+    /// a name on it already. Whether it has one in the end.
+    fn name(
+        &self,
+        session: String,
+        title: Option<String>,
+    ) -> impl Future<Output = Outcome<bool>> + Send;
 
     /// Returns once the agent's turn is over, however long that takes.
     fn settled(&self, session: String) -> impl Future<Output = Outcome<()>> + Send;
@@ -196,10 +212,18 @@ impl Backend for Detached {
     fn place(
         &self,
         _session: String,
-        _topic: String,
+        _topic: Group,
         _title: String,
     ) -> impl Future<Output = Outcome<Placed>> + Send {
         ready(Ok(Placed::NotDisplayed))
+    }
+
+    fn name(
+        &self,
+        _session: String,
+        _title: Option<String>,
+    ) -> impl Future<Output = Outcome<bool>> + Send {
+        ready(Err(BackendError::Unsupported))
     }
 
     fn settled(&self, _session: String) -> impl Future<Output = Outcome<()>> + Send {
