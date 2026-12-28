@@ -199,7 +199,7 @@ impl AgentSession {
             Reference::Id => Some(&self.value),
             // Pi names it `<date>_<id>.jsonl`.
             Reference::Path => {
-                let (_, name) = self.value.rsplit_once('/')?;
+                let (_, name) = self.value.rsplit_once(['/', '\\'])?;
                 let (_, id) = name.strip_suffix(".jsonl")?.split_once('_')?;
                 Some(id)
             }
@@ -1059,6 +1059,46 @@ mod tests {
                 "{title}"
             );
         }
+    }
+
+    fn pi_agent_on_windows(title: &str) -> Value {
+        let mut listed = pi_agent(title);
+        listed["agents"][0]["cwd"] = json!(r"C:\Users\me\work");
+        listed["agents"][0]["agent_session"]["value"] = json!(format!(
+            r"C:\Users\me\.pi\agent\sessions\--C--Users-me-work--\2026-12-28T10-04-45-021Z_{ID}.jsonl"
+        ));
+        listed
+    }
+
+    #[tokio::test]
+    async fn moves_a_pi_session_on_windows_to_the_workspace_of_its_topic() {
+        let (herdr, calls) = herdr(vec![
+            ("agent list", Ok(pi_agent_on_windows("π - work"))),
+            ("workspace list", Ok(workspaces(&["Docs", "SBOM"]))),
+        ]);
+
+        let placed = herdr
+            .place(ID.to_owned(), topic("", "SBOM"), "shared CI".to_owned())
+            .await;
+
+        assert_eq!(placed, Ok(Placed::WithTopic));
+        assert_eq!(
+            calls.lock().unwrap()[2..],
+            ["pane move p1 --new-tab --workspace w-SBOM --label shared CI --no-focus"]
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_a_pi_session_on_windows_by_the_name_it_was_given() {
+        let tabs = json!({"tabs": [{"tab_id": "t1", "label": "3"}]});
+        let (herdr, _) = herdr(vec![
+            ("agent list", Ok(pi_agent_on_windows("π - Fix CI - work"))),
+            ("tab list", Ok(tabs)),
+        ]);
+
+        let sessions = herdr.sessions().await.unwrap();
+
+        assert_eq!(sessions[0].title.as_deref(), Some("Fix CI"));
     }
 
     #[tokio::test]
