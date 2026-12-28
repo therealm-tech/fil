@@ -81,7 +81,12 @@ impl From<Node> for PullRequest {
             state,
             checks: checks.filter(|_| pending),
             review: review.filter(|_| pending),
-            conflicts: pending && node.mergeable == "CONFLICTING",
+            conflicts: match node.mergeable.as_str() {
+                _ if !pending => Some(false),
+                "CONFLICTING" => Some(true),
+                "MERGEABLE" => Some(false),
+                _ => None,
+            },
         }
     }
 }
@@ -140,7 +145,7 @@ mod tests {
                 state: PullRequestState::Open,
                 checks: Some(Checks::Failing),
                 review: Some(Review::ChangesRequested),
-                conflicts: true,
+                conflicts: Some(true),
             }
         );
     }
@@ -152,8 +157,18 @@ mod tests {
         assert_eq!(merged.state, PullRequestState::Merged);
         assert_eq!(
             (merged.checks, merged.review, merged.conflicts),
-            (None, None, false)
+            (None, None, Some(false))
         );
+    }
+
+    #[test]
+    fn conflicts_github_has_not_worked_out_are_not_ruled_out() {
+        let mut unknown = node("OPEN", false, "SUCCESS");
+        unknown["mergeable"] = json!("UNKNOWN");
+
+        let pull_request = read_one(&unknown);
+
+        assert_eq!(pull_request.conflicts, None);
     }
 
     #[test]

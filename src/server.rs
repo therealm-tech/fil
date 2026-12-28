@@ -324,8 +324,8 @@ struct PullRequestView {
     /// Absent when there are none, or nothing left to wait for.
     checks: Option<Checks>,
     review: Option<Review>,
-    /// Whether it conflicts with the branch it merges into.
-    conflicts: bool,
+    /// Whether it conflicts with the branch it merges into. Null when that is not known.
+    conflicts: Option<bool>,
     /// The id of the session of the topic that opened it or took it on, if any.
     session: Option<String>,
 }
@@ -1310,7 +1310,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                         .map_or(PullRequestState::Unknown, |read| read.state),
                     checks: read.as_ref().and_then(|read| read.checks),
                     review: read.as_ref().and_then(|read| read.review),
-                    conflicts: read.as_ref().is_some_and(|read| read.conflicts),
+                    conflicts: read.as_ref().and_then(|read| read.conflicts),
                     title: read.map(|read| read.title),
                     session: opened
                         .session_id
@@ -1500,7 +1500,7 @@ mod tests {
                 state: PullRequestState::Open,
                 checks: Some(Checks::Failing),
                 review: None,
-                conflicts: false,
+                conflicts: Some(false),
             };
             Box::pin(async move { urls.into_iter().map(|url| (url, read.clone())).collect() })
         });
@@ -1515,7 +1515,7 @@ mod tests {
                 state: PullRequestState::Open,
                 checks: Some(Checks::Failing),
                 review: None,
-                conflicts: false,
+                conflicts: Some(false),
                 session: Some("s1".to_owned()),
             }]
         );
