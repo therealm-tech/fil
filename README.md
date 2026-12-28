@@ -41,7 +41,13 @@ back days later, from any session.
 
 ### Installation
 
-Download the archive of your platform from the
+With [Homebrew](https://brew.sh), on macOS and Linux:
+
+```sh
+brew install therealm-tech/tap/fil
+```
+
+Or download the archive of your platform from the
 [latest release](https://github.com/therealm-tech/fil/releases/latest), and put the `fil` it holds
 in a directory of your `PATH`:
 

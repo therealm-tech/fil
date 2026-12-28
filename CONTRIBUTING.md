@@ -102,10 +102,17 @@ task release -- app --minor
 It takes a version, or one of `--major`, `--minor` and `--patch`; `--dry-run` only says what it
 would do. It bumps `Cargo.toml`, commits, tags, and asks before pushing. The tag makes
 [`release.yaml`](.github/workflows/release.yaml) build the binaries, attest them and create the
-GitHub release with an SBOM, then publish the crate. A prerelease such as `1.0.0-rc1` stops at the
-binaries, kept as artifacts of the run. This script is the only supported way to release.
+GitHub release with an SBOM, then publish the crate and the Homebrew formula. A prerelease such as
+`1.0.0-rc1` stops at the binaries, kept as artifacts of the run. This script is the only supported
+way to release.
 
 The crate goes to [crates.io](https://crates.io/crates/fil) through
 [trusted publishing](https://crates.io/docs/trusted-publishing), with no token to store. The trusted
 publisher declared there is the repository `therealm-tech/fil`, the workflow `release.yaml` and the
 environment `crates-io`, which only accepts `v*` tags.
+
+The formula, written by [`scripts/homebrew-formula.sh`](scripts/homebrew-formula.sh), goes to
+[`therealm-tech/homebrew-tap`](https://github.com/therealm-tech/homebrew-tap). A GitHub App allowed
+to write there pushes it. The `homebrew` environment, which only accepts `v*` tags, holds its client
+ID in the variable `RELEASE_APP_CLIENT_ID` and its private key in the secret
+`RELEASE_APP_PRIVATE_KEY`.
