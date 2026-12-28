@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 clap = { version = "=4.6.10", features = ["derive", "env"] }
+crossterm = { version = "=0.29.0", default-features = false, features = ["events", "windows"] }
+open = "=5.4.5"
 rmcp = { version = "=3.17.0", default-features = false, features = ["macros", "server", "transport-io"] }
 schemars = "=1.2.3"
 serde = { version = "=1.0.230", features = ["derive"] }

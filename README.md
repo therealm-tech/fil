@@ -117,6 +117,7 @@ Each variable has a flag of the same purpose, listed by `fil --help`.
 | `FIL_LOG_FORMAT` | no | `text` | `text` or `json`, written to stderr |
 | `CLAUDE_CODE_SESSION_ID` | no | — | Session the calling agent runs in; Claude Code sets it |
 | `HERDR_PANE_ID` | no | — | herdr pane the calling agent runs in; herdr sets it |
+| `HERDR_ACTIVE_PANE_ID` | no | — | herdr pane the user looks at, for `fil browse`; herdr sets it |
 
 #### Scopes
 
@@ -209,6 +210,26 @@ hides the rows left empty:
 | none | | no checks, or state unknown |
 
 A topic says how many are open, failing and waiting, such as `4 PRs · • 1 · • 2`.
+
+#### Pull requests in the browser
+
+`fil browse` opens the pull request of the session on screen. When several are open, it lists them,
+in the order and colours of the side bar. Bind it to a key in `~/.config/herdr/config.toml`:
+
+```toml
+[[keys.command]]
+key = "prefix+u"
+type = "popup"
+command = "FIL_BACKEND=herdr ~/.cargo/bin/fil browse"
+description = "open a pull request of the session"
+```
+
+```sh
+herdr server reload-config
+```
+
+The command does not get the variables given to `claude mcp add`: repeat `FIL_DATABASE` there when
+you set it.
 
 ### Usage
 
