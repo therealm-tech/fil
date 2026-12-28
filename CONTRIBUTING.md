@@ -99,6 +99,6 @@ task release -- app --minor
 
 It takes a version, or one of `--major`, `--minor` and `--patch`; `--dry-run` only says what it
 would do. It bumps `Cargo.toml`, commits, tags, and asks before pushing. The tag makes
-[`release.yaml`](.github/workflows/release.yaml) build the binaries and create the GitHub release; a
-prerelease such as `1.0.0-rc1` stops at the binaries, kept as artifacts of the run. This script is
-the only supported way to release.
+[`release.yaml`](.github/workflows/release.yaml) build the binaries, attest them and create the
+GitHub release with an SBOM; a prerelease such as `1.0.0-rc1` stops at the binaries, kept as
+artifacts of the run. This script is the only supported way to release.
