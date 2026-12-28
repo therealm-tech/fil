@@ -110,10 +110,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-
-    fn url(number: usize) -> PullRequestUrl {
-        PullRequestUrl::parse(&format!("https://github.com/o/r/pull/{number}")).unwrap()
-    }
+    use crate::pull_request::testing::url;
 
     fn node(state: &str, draft: bool, checks: &str) -> Value {
         json!({

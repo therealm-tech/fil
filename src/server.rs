@@ -1348,6 +1348,7 @@ mod tests {
     use super::*;
     use crate::backend::{Detached, MockBackend};
     use crate::forge::{MockForge, PullRequest};
+    use crate::pull_request::testing::url;
 
     fn server(pool: &SqlitePool, session: &str) -> TopicServer<Detached, MockForge> {
         with_backend(pool, session, Detached)
@@ -1468,10 +1469,6 @@ mod tests {
             .expect_pull_requests()
             .returning(|_| Box::pin(async { HashMap::new() }));
         forge
-    }
-
-    fn url(number: u8) -> PullRequestUrl {
-        PullRequestUrl::parse(&format!("https://github.com/o/r/pull/{number}")).unwrap()
     }
 
     fn attach(url: &PullRequestUrl, topic: Option<&str>) -> AttachParams {
@@ -1602,7 +1599,16 @@ mod tests {
         let attached = server.attach(&attach(&url(1), None)).await.unwrap();
 
         assert_eq!(attached.topic, None);
+    }
+
+    #[sqlx::test]
+    async fn a_pull_request_taken_on_joins_the_topic_its_session_is_assigned_to(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        let server = with_forge(&pool, unreachable());
+        server.attach(&attach(&url(1), None)).await.unwrap();
+
         let assigned = server.assign(to("SBOM", Some("work"), None)).await.unwrap();
+
         assert_eq!(assigned.topic.pull_requests.len(), 1);
     }
 
@@ -1651,23 +1657,38 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn a_session_of_another_scope_does_not_exist(pool: SqlitePool) {
-        let work = scoped(&pool, "s1", "/work/api", Detached);
+    /// `s1` in a topic of the `work` scope, seen from the `home` scope.
+    async fn beside_a_session_of_another_scope(
+        pool: &SqlitePool,
+    ) -> TopicServer<Detached, MockForge> {
+        let work = scoped(pool, "s1", "/work/api", Detached);
         work.create(&sbom()).await.unwrap();
         work.assign(to("SBOM", Some("api"), None)).await.unwrap();
-        let home = scoped(&pool, "s2", "/home/blog", Detached);
+        let home = scoped(pool, "s2", "/home/blog", Detached);
         home.create(&sbom()).await.unwrap();
-
-        let assigned = home.assign(to("SBOM", None, Some("s1"))).await;
-        let resumed = home.resume_session("s1").await;
-
-        assert!(matches!(assigned, Err(Refusal::NoSuchSession(_))));
-        assert!(matches!(resumed, Err(Refusal::NoSuchSession(_))));
+        home
     }
 
     #[sqlx::test]
-    async fn an_open_session_of_another_scope_is_neither_listed_nor_assigned(pool: SqlitePool) {
+    async fn a_session_of_another_scope_is_not_assigned(pool: SqlitePool) {
+        let home = beside_a_session_of_another_scope(&pool).await;
+
+        let assigned = home.assign(to("SBOM", None, Some("s1"))).await;
+
+        assert!(matches!(assigned, Err(Refusal::NoSuchSession(_))));
+    }
+
+    #[sqlx::test]
+    async fn a_session_of_another_scope_is_not_resumed(pool: SqlitePool) {
+        let home = beside_a_session_of_another_scope(&pool).await;
+
+        let resumed = home.resume_session("s1").await;
+
+        assert!(matches!(resumed, Err(Refusal::NoSuchSession(_))));
+    }
+
+    /// `s1` open in the `work` scope, and `s2` in the `home` one.
+    fn open_in_two_scopes() -> MockBackend {
         let mut backend = MockBackend::new();
         backend.expect_sessions().returning(|| {
             let open = |id: &str, directory: &str| OpenSession {
@@ -1683,16 +1704,28 @@ mod tests {
         backend
             .expect_states()
             .returning(|_| Box::pin(async { Ok(HashMap::new()) }));
-        let work = scoped(&pool, "s1", "/work/api", backend);
-        work.create(&sbom()).await.unwrap();
+        backend
+    }
+
+    #[sqlx::test]
+    async fn an_open_session_of_another_scope_is_not_listed(pool: SqlitePool) {
+        let work = scoped(&pool, "s1", "/work/api", open_in_two_scopes());
 
         let listed = work.open_sessions().await.unwrap().sessions;
-        let assigned = work.assign(to("SBOM", None, Some("s2"))).await;
 
         assert_eq!(
             listed.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
             ["s1"]
         );
+    }
+
+    #[sqlx::test]
+    async fn an_open_session_of_another_scope_is_not_assigned(pool: SqlitePool) {
+        let work = scoped(&pool, "s1", "/work/api", open_in_two_scopes());
+        work.create(&sbom()).await.unwrap();
+
+        let assigned = work.assign(to("SBOM", None, Some("s2"))).await;
+
         assert!(matches!(assigned, Err(Refusal::NoSuchSession(_))));
     }
 

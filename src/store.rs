@@ -127,7 +127,7 @@ impl Store {
     }
 
     pub async fn topics(&self, scope: &str) -> Result<Vec<TopicSummary>, StoreError> {
-        Ok(sqlx::query_as(include_str!("../queries/list_topics.sql"))
+        Ok(sqlx::query_as(include_str!("../queries/topics/list.sql"))
             .bind(scope)
             .fetch_all(&self.pool)
             .await?)
@@ -154,13 +154,12 @@ impl Store {
     }
 
     pub async fn topic_of(&self, session: &str) -> Result<Option<Topic>, StoreError> {
-        Ok(sqlx::query_as(
-            "SELECT topics.id, topics.scope, topics.name, topics.goal, topics.note FROM topics \
-             INNER JOIN sessions ON topics.id = sessions.topic_id WHERE sessions.id = ?",
+        Ok(
+            sqlx::query_as(include_str!("../queries/topics/of_session.sql"))
+                .bind(session)
+                .fetch_optional(&self.pool)
+                .await?,
         )
-        .bind(session)
-        .fetch_optional(&self.pool)
-        .await?)
     }
 
     pub async fn sessions(&self, topic: &Topic) -> Result<Vec<Session>, StoreError> {
@@ -231,58 +230,46 @@ impl Store {
         &self,
         url: &PullRequestUrl,
     ) -> Result<Option<Topic>, StoreError> {
-        Ok(sqlx::query_as(
-            "SELECT topics.id, topics.scope, topics.name, topics.goal, topics.note FROM topics \
-             INNER JOIN topic_pull_requests ON topics.id = topic_pull_requests.topic_id \
-             WHERE topic_pull_requests.url = ?",
+        Ok(
+            sqlx::query_as(include_str!("../queries/topics/of_pull_request.sql"))
+                .bind(url.as_str())
+                .fetch_optional(&self.pool)
+                .await?,
         )
-        .bind(url.as_str())
-        .fetch_optional(&self.pool)
-        .await?)
     }
 
     /// Remembers which session opened a pull request, which follows the topic of that session.
     pub async fn record(&self, url: &PullRequestUrl, session: &str) -> Result<(), StoreError> {
-        sqlx::query(
-            "INSERT INTO pull_requests (url, session_id) VALUES (?, ?) \
-             ON CONFLICT (url) DO UPDATE SET \
-             session_id = coalesce(pull_requests.session_id, excluded.session_id)",
-        )
-        .bind(url.as_str())
-        .bind(session)
-        .execute(&self.pool)
-        .await?;
+        sqlx::query(include_str!("../queries/pull_requests/record.sql"))
+            .bind(url.as_str())
+            .bind(session)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
     /// Hands a pull request to a session, whose topic it follows from then on.
     pub async fn hand_over(&self, url: &PullRequestUrl, session: &str) -> Result<(), StoreError> {
-        sqlx::query(
-            "INSERT INTO pull_requests (url, session_id) VALUES (?, ?) \
-             ON CONFLICT (url) DO UPDATE SET session_id = excluded.session_id, topic_id = NULL",
-        )
-        .bind(url.as_str())
-        .bind(session)
-        .execute(&self.pool)
-        .await?;
+        sqlx::query(include_str!("../queries/pull_requests/hand_over.sql"))
+            .bind(url.as_str())
+            .bind(session)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
     /// Puts a pull request in a topic, whatever the topic of the session it belongs to.
     pub async fn attach(&self, url: &PullRequestUrl, topic: &Topic) -> Result<(), StoreError> {
-        sqlx::query(
-            "INSERT INTO pull_requests (url, topic_id) VALUES (?, ?) \
-             ON CONFLICT (url) DO UPDATE SET topic_id = excluded.topic_id",
-        )
-        .bind(url.as_str())
-        .bind(topic.id)
-        .execute(&self.pool)
-        .await?;
+        sqlx::query(include_str!("../queries/pull_requests/attach.sql"))
+            .bind(url.as_str())
+            .bind(topic.id)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
     pub async fn save_session(&self, session: &Session) -> Result<(), StoreError> {
-        sqlx::query(include_str!("../queries/upsert_session.sql"))
+        sqlx::query(include_str!("../queries/sessions/upsert.sql"))
             .bind(&session.id)
             .bind(session.topic_id)
             .bind(&session.title)

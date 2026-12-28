@@ -89,6 +89,15 @@ impl fmt::Display for PullRequestUrl {
 }
 
 #[cfg(test)]
+pub mod testing {
+    use super::PullRequestUrl;
+
+    pub fn url(number: usize) -> PullRequestUrl {
+        PullRequestUrl::parse(&format!("https://github.com/o/r/pull/{number}")).unwrap()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -139,8 +148,19 @@ mod tests {
             })
         );
         assert_eq!(pull_request, None);
-        assert_eq!(gitlab.project_and_number(), ("p", "12"));
-        assert_eq!(github.project_and_number(), ("r", "4"));
+    }
+
+    #[test]
+    fn names_the_project_without_its_groups() {
+        let cases = [
+            ("https://a.com/g/sub/p/-/merge_requests/12", ("p", "12")),
+            ("https://github.com/o/r/pull/4", ("r", "4")),
+        ];
+        for (raw, expected) in cases {
+            let url = PullRequestUrl::parse(raw).unwrap();
+
+            assert_eq!(url.project_and_number(), expected, "{raw}");
+        }
     }
 
     #[test]
