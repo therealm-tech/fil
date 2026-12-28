@@ -44,10 +44,13 @@ struct Choice {
 }
 
 pub async fn run(database: &Path, session: Result<Option<String>, BackendError>) -> io::Result<()> {
-    println!("Reading pull requests…");
+    eprintln!("Reading pull requests…");
     let opened = match find(database, &Forges, session).await {
         Ok(choices) => match choose(choices)? {
-            Some(url) => open::that_detached(url.as_str()).map_err(BrowseError::Browser),
+            Some(url) => {
+                tracing::debug!(%url, "opening the browser");
+                open::that_detached(url.as_str()).map_err(BrowseError::Browser)
+            }
             None => Ok(()),
         },
         Err(error) => Err(error),

@@ -92,9 +92,15 @@ impl Forge for Forges {
         let (on_github, others): (Vec<_>, Vec<_>) =
             urls.into_iter().partition(PullRequestUrl::is_on_github);
         if !on_github.is_empty() {
+            tracing::debug!(
+                host = "github.com",
+                count = on_github.len(),
+                "reading pull requests"
+            );
             reads.spawn(github::read(on_github));
         }
         for (host, merge_requests) in gitlab::batches(others) {
+            tracing::debug!(%host, count = merge_requests.len(), "reading pull requests");
             reads.spawn(gitlab::read(host, merge_requests));
         }
         let mut found = HashMap::new();
