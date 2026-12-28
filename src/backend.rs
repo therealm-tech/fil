@@ -73,14 +73,39 @@ pub enum Told {
     UserWriting,
 }
 
-/// What the user sees at a glance. A line left out is removed from where it was.
+/// How a pull request is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Health {
+    Failing,
+    /// Its checks run, or something other than them holds it.
+    Waiting,
+    /// Nothing says how it is doing.
+    Unknown,
+    Passing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub text: String,
+    pub health: Health,
+}
+
+/// How many pull requests of a topic are open, failing and waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Summary {
+    pub open: usize,
+    pub failing: usize,
+    pub waiting: usize,
+}
+
+/// What the user sees at a glance. What is left out is removed from where it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glance {
     pub session: String,
-    /// The line beside the session.
-    pub line: Option<String>,
-    /// The topic of the session, by its full name, and the line beside it.
-    pub topic: Option<(String, Option<String>)>,
+    /// The pull requests to list under the session, at most five.
+    pub pull_requests: Vec<Item>,
+    /// The topic of the session, by its full name, and what to say under it.
+    pub topic: Option<(String, Option<Summary>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -130,7 +155,7 @@ pub trait Backend: Send + Sync {
     /// Gives a message to a session whose turn is over, and returns once the agent works on it.
     fn send(&self, session: String, message: String) -> impl Future<Output = Outcome<()>> + Send;
 
-    /// Shows a line beside a session and its topic. It goes away by itself when it is not shown again
+    /// Shows the pull requests of a session and of its topic. They go away by themselves when not shown again
     /// within a few minutes, rather than lie about a session whose server is gone.
     fn glance(&self, glance: Glance) -> impl Future<Output = Outcome<()>> + Send;
 

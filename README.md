@@ -130,31 +130,81 @@ belong there.
 
 #### Pull requests in the side bar
 
-fil gives herdr a line for each session and each topic, named `$prs`. Add it to the rows of
-`~/.config/herdr/config.toml`:
+fil gives herdr the pull requests of each session and a summary for each topic. Add them to the rows
+of `~/.config/herdr/config.toml`, in the colours of your choice:
 
 ```toml
 [ui.sidebar.spaces]
-rows = [["state_icon", "workspace"], ["branch", "git_status"], ["$prs"]]
+rows = [
+  ["state_icon", "workspace"],
+  ["branch", "git_status"],
+  [
+    "$prs",
+    { token = "$prs_failing", fg = "#f38ba8" },
+    { token = "$prs_waiting", fg = "#fab387" },
+  ],
+]
 
 [ui.sidebar.agents]
-rows = [["state_icon", "machine", "workspace", "tab"], ["agent"], ["$prs"]]
+rows = [
+  ["state_icon", "machine", "workspace", "tab"],
+  ["agent"],
+  ["$prs"],
+  [
+    { token = "$pr1_failing", fg = "#f38ba8" },
+    { token = "$pr1_waiting", fg = "#fab387" },
+    { token = "$pr1_passing", fg = "#a6e3a1" },
+    "$pr1",
+  ],
+  [
+    { token = "$pr2_failing", fg = "#f38ba8" },
+    { token = "$pr2_waiting", fg = "#fab387" },
+    { token = "$pr2_passing", fg = "#a6e3a1" },
+    "$pr2",
+  ],
+  [
+    { token = "$pr3_failing", fg = "#f38ba8" },
+    { token = "$pr3_waiting", fg = "#fab387" },
+    { token = "$pr3_passing", fg = "#a6e3a1" },
+    "$pr3",
+  ],
+  [
+    { token = "$pr4_failing", fg = "#f38ba8" },
+    { token = "$pr4_waiting", fg = "#fab387" },
+    { token = "$pr4_passing", fg = "#a6e3a1" },
+    "$pr4",
+  ],
+  [
+    { token = "$pr5_failing", fg = "#f38ba8" },
+    { token = "$pr5_waiting", fg = "#fab387" },
+    { token = "$pr5_passing", fg = "#a6e3a1" },
+    "$pr5",
+  ],
+]
 ```
 
 ```sh
 herdr server reload-config
 ```
 
-A session shows the open pull requests it takes care of, such as `#14 ✗ !8 …`, and a topic sums
-them up, such as `4 PRs · 1 ✗`:
+A session lists the open pull requests and merge requests it takes care of, by project, and herdr
+hides the rows left empty:
 
-| Mark | Meaning |
-| --- | --- |
-| `✗` | checks fail |
-| `⚠` | conflicts, or changes requested |
-| `…` | checks run |
-| `✓` | checks pass |
-| `?` | state unknown |
+```text
+Agent: claude
+PRs:
+  • api#14
+  • website#8
+```
+
+| Colour | Name | Meaning |
+| --- | --- | --- |
+| red | `failing` | checks fail |
+| orange | `waiting` | checks run, conflicts, or changes requested |
+| green | `passing` | checks pass |
+| none | | no checks, or state unknown |
+
+A topic says how many are open, failing and waiting, such as `4 PRs · • 1 · • 2`.
 
 ### Usage
 

@@ -1,5 +1,5 @@
-//! What the user sees of pull requests without asking: a line beside each session, and one beside
-//! its topic. Each session keeps its own up to date for as long as its server runs.
+//! What the user sees of pull requests without asking: a short list under each session, and a
+//! summary under its topic. Each session keeps its own up to date for as long as its server runs.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -7,109 +7,95 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::backend::{Backend, BackendError, Glance};
+use crate::backend::{Backend, BackendError, Glance, Health, Item, Summary};
 use crate::forge::{Checks, Forge, PullRequest, PullRequestState, Review};
 use crate::pull_request::PullRequestUrl;
 use crate::store::{Opened, Store, StoreError};
 
 /// How long a pull request opened by the session takes to appear.
 const POLL: Duration = Duration::from_secs(10);
-const REFRESH: Duration = Duration::from_secs(120);
+const REFRESH: Duration = Duration::from_secs(60);
 
-/// What fits in a narrow side bar.
-const MAX_CHARS: usize = 23;
+/// What fits in a narrow side bar, once the backend has made it an item of a list.
+const MAX_CHARS: usize = 18;
+/// How many lines a session takes at most.
+const MAX_LINES: usize = 5;
 
-/// What a pull request waits for, the most pressing first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Mark {
-    Failing,
-    Held,
-    Unknown,
-    Pending,
-    Passing,
-    Nothing,
-}
-
-impl Mark {
-    /// `None` for a pull request that is over.
-    fn of(read: Option<&PullRequest>) -> Option<Self> {
-        let Some(read) = read else {
-            return Some(Self::Unknown);
-        };
-        match read.state {
-            PullRequestState::Merged | PullRequestState::Closed => return None,
-            PullRequestState::Unknown => return Some(Self::Unknown),
-            PullRequestState::Draft | PullRequestState::Open => {}
-        }
-        Some(match read.checks {
-            Some(Checks::Failing) => Self::Failing,
-            _ if read.conflicts || read.review == Some(Review::ChangesRequested) => Self::Held,
-            Some(Checks::Pending) => Self::Pending,
-            Some(Checks::Passing) => Self::Passing,
-            None => Self::Nothing,
-        })
+/// `None` for a pull request that is over.
+fn health(read: Option<&PullRequest>) -> Option<Health> {
+    let Some(read) = read else {
+        return Some(Health::Unknown);
+    };
+    match read.state {
+        PullRequestState::Merged | PullRequestState::Closed => return None,
+        PullRequestState::Unknown => return Some(Health::Unknown),
+        PullRequestState::Draft | PullRequestState::Open => {}
     }
-
-    fn symbol(self) -> &'static str {
-        match self {
-            Self::Failing => " ✗",
-            Self::Held => " ⚠",
-            Self::Unknown => " ?",
-            Self::Pending => " …",
-            Self::Passing => " ✓",
-            Self::Nothing => "",
-        }
-    }
+    Some(match read.checks {
+        Some(Checks::Failing) => Health::Failing,
+        _ if read.conflicts || read.review == Some(Review::ChangesRequested) => Health::Waiting,
+        Some(Checks::Pending) => Health::Waiting,
+        Some(Checks::Passing) => Health::Passing,
+        None => Health::Unknown,
+    })
 }
 
 type Read = HashMap<PullRequestUrl, PullRequest>;
 
-fn marks<'a>(urls: &'a [PullRequestUrl], read: &Read) -> Vec<(Mark, &'a PullRequestUrl)> {
-    let mut marks: Vec<_> = urls
+/// The open ones, what presses the most first.
+fn open<'a>(urls: &'a [PullRequestUrl], read: &Read) -> Vec<(Health, &'a PullRequestUrl)> {
+    let mut open: Vec<_> = urls
         .iter()
-        .filter_map(|url| Some((Mark::of(read.get(url))?, url)))
+        .filter_map(|url| Some((health(read.get(url))?, url)))
         .collect();
-    marks.sort_by_key(|(mark, _)| *mark);
-    marks
+    open.sort_by_key(|(health, _)| *health);
+    open
 }
 
-/// `#14 ✗ !8 … +3`: what presses the most first, since the rest is what gets cut.
-fn of_session(urls: &[PullRequestUrl], read: &Read) -> Option<String> {
-    let marks = marks(urls, read);
-    let mut line = String::new();
-    for (at, (mark, url)) in marks.iter().enumerate() {
-        let next = format!("{}{}", url.short(), mark.symbol());
-        let left = marks.len() - at;
-        let more = format!(" +{left}");
-        let room = if left > 1 { more.chars().count() } else { 0 };
-        if at > 0 && line.chars().count() + 1 + next.chars().count() + room > MAX_CHARS {
-            line.push_str(&more);
-            break;
-        }
-        if at > 0 {
-            line.push(' ');
-        }
-        line.push_str(&next);
-    }
-    Some(line).filter(|line| !line.is_empty())
-}
-
-/// `4 PRs · 1 ✗ · 1 ⚠`
-fn of_topic(urls: &[PullRequestUrl], read: &Read) -> Option<String> {
-    let marks = marks(urls, read);
-    let count = |wanted| marks.iter().filter(|(mark, _)| *mark == wanted).count();
-    let mut line = match marks.len() {
-        0 => return None,
-        1 => "1 PR".to_owned(),
-        many => format!("{many} PRs"),
+/// `api#14` for each, and `+3` for those left out.
+fn of_session(urls: &[PullRequestUrl], read: &Read) -> Vec<Item> {
+    let open = open(urls, read);
+    let shown = if open.len() > MAX_LINES {
+        MAX_LINES - 1
+    } else {
+        open.len()
     };
-    for mark in [Mark::Failing, Mark::Held] {
-        match count(mark) {
-            0 => {}
-            some => line = format!("{line} · {some}{}", mark.symbol()),
-        }
+    let mut items: Vec<_> = open[..shown]
+        .iter()
+        .map(|(health, url)| Item {
+            text: name(url),
+            health: *health,
+        })
+        .collect();
+    if open.len() > shown {
+        items.push(Item {
+            text: format!("+{}", open.len() - shown),
+            health: Health::Unknown,
+        });
     }
-    Some(line)
+    items
+}
+
+/// Cuts the name of the project when there is no room, never the number.
+fn name(url: &PullRequestUrl) -> String {
+    let (project, number) = url.project_and_number();
+    let end = format!("#{number}");
+    let room = MAX_CHARS.saturating_sub(end.chars().count());
+    if project.chars().count() <= room {
+        return format!("{project}{end}");
+    }
+    let start: String = project.chars().take(room.saturating_sub(1)).collect();
+    format!("{start}…{end}")
+}
+
+fn of_topic(urls: &[PullRequestUrl], read: &Read) -> Option<Summary> {
+    let open = open(urls, read);
+    let count = |wanted| open.iter().filter(|(health, _)| *health == wanted).count();
+    (!open.is_empty()).then(|| Summary {
+        open: open.len(),
+        failing: count(Health::Failing),
+        waiting: count(Health::Waiting),
+    })
 }
 
 /// The pull requests to show, and where.
@@ -152,7 +138,7 @@ impl<B: Backend, F: Forge> Watch<B, F> {
                 }
                 Err(error) => tracing::debug!(%error, "pull requests not listed"),
             }
-            // A session is not displayed yet while it starts, so its line waits for the next turn.
+            // A session is not displayed yet while it starts, so its lines wait for the next turn.
             if let Some(glance) = &waiting {
                 match self.backend.glance(glance.clone()).await {
                     Ok(()) => waiting = None,
@@ -199,7 +185,7 @@ impl<B: Backend, F: Forge> Watch<B, F> {
         read.extend(merged.clone());
         Glance {
             session: self.session.clone(),
-            line: of_session(&shown.session, &read),
+            pull_requests: of_session(&shown.session, &read),
             topic: shown
                 .topic
                 .as_ref()
@@ -223,7 +209,7 @@ mod tests {
         PullRequestUrl::parse(&format!("https://github.com/o/r/pull/{number}")).unwrap()
     }
 
-    fn open(checks: Option<Checks>) -> PullRequest {
+    fn opened(checks: Option<Checks>) -> PullRequest {
         PullRequest {
             title: String::new(),
             state: PullRequestState::Open,
@@ -236,60 +222,90 @@ mod tests {
     fn merged() -> PullRequest {
         PullRequest {
             state: PullRequestState::Merged,
-            ..open(None)
+            ..opened(None)
         }
     }
 
-    fn lines(read: Vec<PullRequest>) -> (Option<String>, Option<String>) {
+    fn shown(read: Vec<PullRequest>) -> (Vec<Item>, Option<Summary>) {
         let urls: Vec<_> = (1..=read.len()).map(url).collect();
         let read = urls.iter().cloned().zip(read).collect();
         (of_session(&urls, &read), of_topic(&urls, &read))
+    }
+
+    fn item(text: &str, health: Health) -> Item {
+        Item {
+            text: text.to_owned(),
+            health,
+        }
     }
 
     #[test]
     fn what_presses_the_most_comes_first() {
         let conflicting = PullRequest {
             conflicts: true,
-            ..open(Some(Checks::Passing))
+            ..opened(Some(Checks::Passing))
         };
 
-        let (session, topic) = lines(vec![
-            open(Some(Checks::Passing)),
+        let (session, topic) = shown(vec![
+            opened(Some(Checks::Passing)),
             conflicting,
-            open(Some(Checks::Failing)),
+            opened(Some(Checks::Failing)),
         ]);
 
-        assert_eq!(session.as_deref(), Some("#3 ✗ #2 ⚠ #1 ✓"));
-        assert_eq!(topic.as_deref(), Some("3 PRs · 1 ✗ · 1 ⚠"));
+        assert_eq!(
+            session,
+            [
+                item("r#3", Health::Failing),
+                item("r#2", Health::Waiting),
+                item("r#1", Health::Passing),
+            ]
+        );
+        assert_eq!(
+            topic,
+            Some(Summary {
+                open: 3,
+                failing: 1,
+                waiting: 1,
+            })
+        );
     }
 
     #[test]
-    fn a_long_line_says_how_many_it_leaves_out() {
-        for count in 1..=30 {
-            let (session, _) = lines(vec![open(Some(Checks::Pending)); count]);
+    fn a_long_list_says_how_many_it_leaves_out() {
+        let cases = [(5, "r#5"), (6, "+2"), (30, "+26")];
+        for (count, last) in cases {
+            let (session, _) = shown(vec![opened(None); count]);
 
-            let line = session.unwrap();
-            let shown = line.matches('#').count();
-            let left = line
-                .split_once('+')
-                .map_or(0, |(_, left)| left.parse::<usize>().unwrap());
-            assert_eq!(shown + left, count, "{line}");
-            assert!(line.chars().count() <= MAX_CHARS, "{line}");
+            assert_eq!(session.len(), MAX_LINES, "{count}");
+            assert_eq!(session[MAX_LINES - 1].text, last, "{count}");
         }
     }
 
     #[test]
-    fn nothing_is_said_of_what_is_over() {
-        let lines = lines(vec![merged(), merged()]);
+    fn a_long_project_name_leaves_room_for_the_number() {
+        let url = PullRequestUrl::parse(
+            "https://gitlab.com/g/a-rather-long-project/-/merge_requests/288",
+        )
+        .unwrap();
 
-        assert_eq!(lines, (None, None));
+        let name = name(&url);
+
+        assert_eq!(name, "a-rather-long…#288");
+        assert_eq!(name.chars().count(), MAX_CHARS);
+    }
+
+    #[test]
+    fn nothing_is_said_of_what_is_over() {
+        let shown = shown(vec![merged(), merged()]);
+
+        assert_eq!(shown, (Vec::new(), None));
     }
 
     #[test]
     fn one_that_cannot_be_read_is_not_hidden() {
-        let line = of_session(&[url(1)], &Read::new());
+        let items = of_session(&[url(1)], &Read::new());
 
-        assert_eq!(line.as_deref(), Some("#1 ?"));
+        assert_eq!(items, [item("r#1", Health::Unknown)]);
     }
 
     #[sqlx::test]
@@ -313,7 +329,7 @@ mod tests {
         store.record(&url(2), "s2").await.unwrap();
         let mut forge = MockForge::new();
         forge.expect_pull_requests().returning(|urls| {
-            let read = urls.into_iter().map(|url| (url, open(None))).collect();
+            let read = urls.into_iter().map(|url| (url, opened(None))).collect();
             Box::pin(async { read })
         });
         let (sender, mut glances) = mpsc::unbounded_channel();
@@ -333,8 +349,15 @@ mod tests {
 
         let expected = Glance {
             session: "s1".to_owned(),
-            line: Some("#1".to_owned()),
-            topic: Some(("work · SBOM".to_owned(), Some("2 PRs".to_owned()))),
+            pull_requests: vec![item("r#1", Health::Unknown)],
+            topic: Some((
+                "work · SBOM".to_owned(),
+                Some(Summary {
+                    open: 2,
+                    failing: 0,
+                    waiting: 0,
+                }),
+            )),
         };
         assert_eq!(glances.recv().await, Some(expected));
     }

@@ -54,15 +54,14 @@ impl PullRequestUrl {
         &self.0
     }
 
-    /// What people call it within its project: `#4`, or `!4` on GitLab.
-    pub fn short(&self) -> String {
-        let number = self.0.rsplit('/').next().unwrap_or_default();
-        let sign = if self.merge_request().is_some() {
-            '!'
-        } else {
-            '#'
-        };
-        format!("{sign}{number}")
+    /// The name of its project, without its owner or groups, and its number.
+    pub fn project_and_number(&self) -> (&str, &str) {
+        let (project, number) = self
+            .0
+            .split_once("/-/merge_requests/")
+            .or_else(|| self.0.split_once("/pull/"))
+            .unwrap_or((&self.0, ""));
+        (project.rsplit('/').next().unwrap_or(project), number)
     }
 
     pub fn is_on_github(&self) -> bool {
@@ -140,10 +139,8 @@ mod tests {
             })
         );
         assert_eq!(pull_request, None);
-        assert_eq!(
-            (gitlab.short(), github.short()),
-            ("!12".to_owned(), "#4".to_owned())
-        );
+        assert_eq!(gitlab.project_and_number(), ("p", "12"));
+        assert_eq!(github.project_and_number(), ("r", "4"));
     }
 
     #[test]
