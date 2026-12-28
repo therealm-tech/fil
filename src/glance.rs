@@ -128,13 +128,14 @@ pub fn urls(opened: &[Opened]) -> Vec<PullRequestUrl> {
 }
 
 impl<B: Backend, F: Forge> Watch<B, F> {
-    /// Runs until the backend turns out to have nowhere to show anything.
+    /// Runs until the backend turns out to display no session.
     pub async fn run(self) {
         let mut known = Read::new();
         let mut last = Shown::default();
         let mut read_at = None::<Instant>;
         let mut waiting = None;
         let mut named = false;
+        let mut displays = true;
         let mut followed = None;
         loop {
             self.caller.follow(&*self.backend).await;
@@ -148,7 +149,15 @@ impl<B: Backend, F: Forge> Watch<B, F> {
                 followed = Some(session.clone());
             }
             if !named {
-                named = self.name(&session).await;
+                match self.name(&session).await {
+                    Ok(has_name) => named = has_name,
+                    Err(BackendError::Unsupported) => return,
+                    Err(error) => tracing::debug!(%error, "session not named"),
+                }
+            }
+            if !displays {
+                tokio::time::sleep(POLL).await;
+                continue;
             }
             match self.shown(&session).await {
                 Ok(shown) => {
@@ -165,7 +174,7 @@ impl<B: Backend, F: Forge> Watch<B, F> {
             if let Some(glance) = &waiting {
                 match self.backend.glance(glance.clone()).await {
                     Ok(()) => waiting = None,
-                    Err(BackendError::Unsupported) => return,
+                    Err(BackendError::Unsupported) => displays = false,
                     Err(error) => tracing::debug!(%error, "pull requests not shown"),
                 }
             }
@@ -175,21 +184,15 @@ impl<B: Backend, F: Forge> Watch<B, F> {
 
     /// Whether the session has a name. It may take a few turns: the agent finds its own from what the
     /// user asks.
-    async fn name(&self, session: &str) -> bool {
+    async fn name(&self, session: &str) -> Result<bool, BackendError> {
         let title = match self.store.session(session).await {
             Ok(session) => session.map(|session| session.title),
             Err(error) => {
                 tracing::debug!(%error, "title not read");
-                return false;
+                return Ok(false);
             }
         };
-        self.backend
-            .name(session.to_owned(), title)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::debug!(%error, "session not named");
-                false
-            })
+        self.backend.name(session.to_owned(), title).await
     }
 
     async fn shown(&self, session: &str) -> Result<Shown, StoreError> {
@@ -487,7 +490,7 @@ mod tests {
 
         let named = watch.name("s1").await;
 
-        assert!(named);
+        assert_eq!(named, Ok(true));
     }
 
     #[sqlx::test]
@@ -520,6 +523,34 @@ mod tests {
         }
 
         assert_eq!(health, [Health::Failing, Health::Failing, Health::Passing]);
+    }
+
+    #[sqlx::test]
+    async fn follows_the_session_even_where_no_pull_request_can_be_shown(pool: SqlitePool) {
+        let (sender, mut refused) = mpsc::unbounded_channel();
+        let mut backend = MockBackend::new();
+        backend
+            .expect_current()
+            .returning(|| Box::pin(async { Ok(None) }));
+        backend
+            .expect_name()
+            .returning(|_, _| Box::pin(async { Ok(true) }));
+        backend.expect_glance().returning(move |_| {
+            sender.send(()).unwrap();
+            Box::pin(async { Err(BackendError::Unsupported) })
+        });
+        let watch = Watch {
+            store: Store::from(pool),
+            backend: Arc::new(backend),
+            forge: Arc::new(MockForge::new()),
+            caller: caller("s1"),
+        };
+
+        let running = tokio::spawn(watch.run());
+
+        refused.recv().await.unwrap();
+        let stopped = tokio::time::timeout(Duration::from_millis(200), running).await;
+        assert!(stopped.is_err());
     }
 
     #[sqlx::test]

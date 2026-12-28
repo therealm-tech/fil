@@ -1,11 +1,23 @@
-//! What Claude Code reports after each command an agent ran, its sub-agents included: how fil
-//! learns of the pull requests a session opens.
+//! What Claude Code reports to its hooks: each command an agent ran, its sub-agents included, which
+//! is how fil learns of the pull requests a session opens, and each session that starts.
 
 use serde::Deserialize;
 
 use crate::pull_request::PullRequestUrl;
 
 const OPENING: [&str; 2] = ["gh pr create", "glab mr create"];
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "hook_event_name")]
+pub enum Event {
+    PostToolUse(ToolUse),
+    /// Also when the user resumes a conversation or clears it, which changes the session.
+    SessionStart {
+        session_id: String,
+    },
+    #[serde(other)]
+    Other,
+}
 
 /// The fields fil reads of the
 /// [`PostToolUse` input](https://code.claude.com/docs/en/hooks#posttooluse-input).
@@ -63,6 +75,34 @@ mod tests {
         let urls = opened("git push && gh pr create --title x", stdout);
 
         assert_eq!(urls, ["https://github.com/o/r/pull/4"]);
+    }
+
+    #[test]
+    fn tells_which_session_starts() {
+        let input =
+            json!({"hook_event_name": "SessionStart", "session_id": "s2", "source": "clear"});
+
+        let event = serde_json::from_value(input).unwrap();
+
+        assert!(matches!(event, Event::SessionStart { session_id } if session_id == "s2"));
+    }
+
+    #[test]
+    fn reads_a_command_among_the_other_events() {
+        let input = json!({"hook_event_name": "PostToolUse", "session_id": "s1"});
+
+        let event = serde_json::from_value(input).unwrap();
+
+        assert!(matches!(event, Event::PostToolUse(tool_use) if tool_use.session_id == "s1"));
+    }
+
+    #[test]
+    fn leaves_alone_an_event_it_does_not_know() {
+        let input = json!({"hook_event_name": "Stop", "session_id": "s1"});
+
+        let event = serde_json::from_value(input).unwrap();
+
+        assert!(matches!(event, Event::Other));
     }
 
     #[test]

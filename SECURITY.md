@@ -25,8 +25,8 @@ In scope: fil, the workflows of this repository and what they publish. In partic
 someone else controls, such as the title or URL of a pull request, the output of a command or a
 directory name, that makes fil:
 
-- run a command, or pass `gh`, `glab` or `herdr` arguments, that neither the user nor their agent
-  asked for;
+- run a command, or pass `gh`, `glab`, `herdr` or `herdr-core` arguments, that neither the user nor
+  their agent asked for;
 - send terminal escape sequences to the terminal of the user;
 - send a credential, such as `GITLAB_TOKEN`, to a host it is not meant for;
 - write a credential to its logs or its database.

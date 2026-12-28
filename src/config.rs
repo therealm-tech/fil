@@ -16,6 +16,8 @@ pub enum BackendKind {
     None,
     /// The herdr server fil runs in, or its default one
     Herdr,
+    /// The herdr-core fil runs in, or the default one: what Ovis and the Herdr app display
+    HerdrCore,
 }
 
 /// Groups coding-agent sessions by topic
@@ -52,8 +54,9 @@ pub struct Cli {
 pub enum Command {
     /// Serve the topic tools to an agent over stdio
     Mcp(McpArgs),
-    /// Record the pull requests a session opens, from a Claude Code `PostToolUse` hook
-    Hook,
+    /// Record the pull requests a session opens, from a Claude Code `PostToolUse` hook, and
+    /// the session a herdr-core terminal runs, from a `SessionStart` hook
+    Hook(HookArgs),
     /// Open a pull request of the session on screen in the browser
     Browse(BrowseArgs),
 }
@@ -63,6 +66,17 @@ pub struct BrowseArgs {
     /// herdr pane the user looks at, which herdr sets by itself for the commands it binds to keys
     #[arg(long, env = "HERDR_ACTIVE_PANE_ID")]
     pub herdr_pane: Option<String>,
+
+    /// herdr-core terminal of the session, which herdr-core sets by itself
+    #[arg(long, env = "HC_TERMINAL_ID")]
+    pub herdr_core_terminal: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct HookArgs {
+    /// herdr-core terminal the session runs in, which herdr-core sets by itself
+    #[arg(long, env = "HC_TERMINAL_ID")]
+    pub herdr_core_terminal: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -74,6 +88,10 @@ pub struct McpArgs {
     /// herdr pane the calling agent runs in, which herdr sets by itself
     #[arg(long, env = "HERDR_PANE_ID")]
     pub herdr_pane: Option<String>,
+
+    /// herdr-core terminal the calling agent runs in, which herdr-core sets by itself
+    #[arg(long, env = "HC_TERMINAL_ID")]
+    pub herdr_core_terminal: Option<String>,
 
     /// Directories whose topics are kept apart from the others, as `name=directory`
     ///
