@@ -47,6 +47,8 @@ flowchart LR
 
 - **Hook** ([`src/hook.rs`](src/hook.rs)): finds, in what Claude Code reports of a command, the pull
   requests it opened, and tells `HerdrCore` which session starts in a terminal.
+- **Background** ([`src/background.rs`](src/background.rs)): finds the pull requests of commands that
+  went on in the background, in what they write.
 - **Forge** ([`src/forge.rs`](src/forge.rs)): the trait through which fil reads the title, checks,
   review and conflicts of pull requests. `Forges` asks GitHub with `gh`, and each GitLab instance
   with `glab`, at the same time and for several of them per request.
@@ -131,6 +133,10 @@ A pull request belongs to the session that opened it, and so to the topic of tha
 recorded even while the session has no topic, and follows it into one. One that a session did not
 open, such as a bot's, is handed to it with `pr_attach`. Attached to a topic from a session outside
 it, a pull request belongs to the topic alone.
+
+Claude Code runs the hook as soon as a command moves to the background, before it has opened anything,
+and no hook once it is over. So the hook stores the file the command writes to, and every server reads
+those files every ten seconds. A file is left once it is gone, or an hour after its last line.
 
 The server of each session shows two things to the user: the open pull requests of the session, and a
 summary of its topic. It looks for new ones every ten seconds, and reads their state every minute.
@@ -229,8 +235,8 @@ be read has an unknown state: the topic is shown all the same.
   session is opened in one of them before any session of the other is back.
 - Scopes keep work apart, they do not protect it: every topic is in one database, which any program
   of the user can read.
-- The hook sees `gh pr create` and `glab mr create`, run in the foreground. A pull request opened
-  another way joins a topic with `pr_attach`.
+- The hook sees `gh pr create` and `glab mr create`, when their URL is printed alone on its line. A
+  pull request opened another way joins a topic with `pr_attach`.
 - Pull requests of a GitHub other than github.com are listed with an unknown state.
 - An approved merge request reads as one without a review: GitLab only says what is missing.
 - `session_start` opens a session of the calling agent, or of the one it is asked for. OpenCode

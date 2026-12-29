@@ -128,10 +128,18 @@ And let it know of the pull requests your sessions open, in the `hooks` of
         "matcher": "Bash",
         "hooks": [{ "type": "command", "command": "~/.cargo/bin/fil hook" }]
       }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "~/.cargo/bin/fil hook" }]
+      }
     ]
   }
 }
 ```
+
+`PostToolUseFailure` is for the commands that open a pull request, then fail.
 
 Claude Code tells fil which session is calling, in `CLAUDE_CODE_SESSION_ID`: leave it unset.
 

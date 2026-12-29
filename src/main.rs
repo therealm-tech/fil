@@ -1,4 +1,5 @@
 mod backend;
+mod background;
 mod browse;
 mod caller;
 mod config;
@@ -106,7 +107,9 @@ async fn run(cli: Cli) -> Result<(), Error> {
         Command::Hook(args) => {
             let input = io::read_to_string(io::stdin()).map_err(Error::Input)?;
             match (serde_json::from_str(&input)?, cli.backend) {
-                (Event::PostToolUse(tool_use), _) => record(&database, &tool_use).await,
+                (Event::PostToolUse(tool_use) | Event::PostToolUseFailure(tool_use), _) => {
+                    record(&database, &tool_use).await
+                }
                 (Event::SessionStart { session_id }, BackendKind::HerdrCore) => {
                     let herdr_core = HerdrCore::new(args.herdr_core_terminal);
                     Ok(herdr_core.started(&session_id).await?)
@@ -130,13 +133,20 @@ async fn run(cli: Cli) -> Result<(), Error> {
 async fn record(database: &Path, tool_use: &ToolUse) -> Result<(), Error> {
     let opened = tool_use.opened();
     // The hook runs after every command: only the few that open a pull request need the database.
-    if opened.is_empty() {
+    let background = tool_use.background_output();
+    if opened.is_empty() && background.is_none() {
         return Ok(());
     }
     let store = Store::open(database).await?;
     for url in opened {
         store.record(&url, &tool_use.session_id).await?;
         tracing::info!(%url, session = %tool_use.session_id, "pull request recorded");
+    }
+    if let Some(path) = background {
+        store
+            .follow_background_output(path, &tool_use.session_id)
+            .await?;
+        tracing::debug!(path, session = %tool_use.session_id, "background command followed");
     }
     Ok(())
 }
@@ -150,6 +160,7 @@ async fn serve_mcp(
     let directory = directory.display().to_string();
     tracing::debug!(session = ?args.session_id, %directory, "serving MCP");
     let caller = Caller::new(args.session_id, directory);
+    tokio::spawn(background::watch(store.clone()));
     let server = TopicServer::new(store, backend, Forges, caller, Scopes::new(args.scopes));
     server.adopt().await?;
     if let Some(watch) = server.watch() {
