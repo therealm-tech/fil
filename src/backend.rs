@@ -89,6 +89,13 @@ pub enum Placed {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renamed {
+    Shown,
+    /// Nothing on display had the former name, such as when the user gave one of their own.
+    NotDisplayed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Told {
     Delivered,
     /// Nothing was sent: the user is writing there.
@@ -174,6 +181,15 @@ pub trait Backend: Send + Sync {
         title: String,
     ) -> impl Future<Output = Outcome<Placed>> + Send;
 
+    /// Has what displays `topic`, and its `sessions`, follow it to its new name. A name the user gave
+    /// there stays.
+    fn rename(
+        &self,
+        topic: Group,
+        name: String,
+        sessions: Vec<String>,
+    ) -> impl Future<Output = Outcome<Renamed>> + Send;
+
     /// Names a session after `title`, or else what its agent says it works on, unless the user reads
     /// a name on it already. Whether it has one in the end.
     fn name(
@@ -230,6 +246,15 @@ impl Backend for Detached {
         _title: String,
     ) -> impl Future<Output = Outcome<Placed>> + Send {
         ready(Ok(Placed::NotDisplayed))
+    }
+
+    fn rename(
+        &self,
+        _topic: Group,
+        _name: String,
+        _sessions: Vec<String>,
+    ) -> impl Future<Output = Outcome<Renamed>> + Send {
+        ready(Ok(Renamed::NotDisplayed))
     }
 
     fn name(

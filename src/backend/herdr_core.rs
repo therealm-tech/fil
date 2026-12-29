@@ -16,7 +16,7 @@ use super::input::{self, Input, STASH, STASH_POLL, STASH_POLLS};
 use super::title::{self, says_something};
 use super::{
     AgentKind, Backend, BackendError, Glance, Group, Launch, OpenSession, Opened, Outcome, Placed,
-    SessionState, Start, Told,
+    Renamed, SessionState, Start, Told,
 };
 
 mod connection;
@@ -457,6 +457,43 @@ impl<C: Core> Backend for HerdrCore<C> {
         Ok(Placed::WithTopic)
     }
 
+    async fn rename(&self, topic: Group, name: String, _sessions: Vec<String>) -> Outcome<Renamed> {
+        let _grouping = self.grouping.lock().await;
+        let terminals = self.terminals().await?;
+        let spaces: Vec<_> = terminals
+            .iter()
+            .filter(|terminal| terminal.belongs_to(&topic))
+            .filter_map(|terminal| terminal.label(SPACE))
+            .collect();
+        let mut shown = false;
+        let mut outcome = Ok(());
+        for terminal in &terminals {
+            let mut wanted = Map::new();
+            if terminal.belongs_to(&topic) {
+                wanted.extend(labels([(TOPIC, &name)]));
+            }
+            // Ovis names a space after the first of its terminals that says a name, which may be one
+            // the user opened beside a session.
+            let together = terminal
+                .label(SPACE)
+                .is_some_and(|space| spaces.contains(&space));
+            if together && terminal.label(SPACE_NAME) == Some(&topic.name) {
+                wanted.extend(labels([(SPACE_NAME, &name)]));
+                shown = true;
+            }
+            if !wanted.is_empty() {
+                // One terminal that says the new name is enough for the next session to join it.
+                outcome = outcome.and(self.label(&terminal.address, wanted.into()).await);
+            }
+        }
+        outcome?;
+        if shown && !self.app_arranges().await? {
+            Ok(Renamed::Shown)
+        } else {
+            Ok(Renamed::NotDisplayed)
+        }
+    }
+
     async fn name(&self, session: String, title: Option<String>) -> Outcome<bool> {
         let terminals = self.terminals().await?;
         let found = terminals
@@ -727,6 +764,66 @@ mod tests {
 
         assert_eq!(placed, Ok(Placed::NotDisplayed));
         assert_eq!(sent(&calls, "terminal.label").len(), 0);
+    }
+
+    async fn renamed(terminals: &[Value], layout: Value) -> (Outcome<Renamed>, Vec<Value>) {
+        let (herdr_core, calls) = core(vec![
+            listed(terminals),
+            ("doc.get", json!({"value": layout})),
+        ]);
+        let renamed = herdr_core
+            .rename(topic("", "SBOM"), "Supply chain".to_owned(), Vec::new())
+            .await;
+        (renamed, sent(&calls, "terminal.label"))
+    }
+
+    #[tokio::test]
+    async fn the_whole_space_of_a_topic_follows_its_name() {
+        let session = json!({SESSION: "s1", TOPIC: "SBOM", SPACE: "a", SPACE_NAME: "SBOM"});
+        let beside = json!({SPACE: "a", SPACE_NAME: "SBOM"});
+        let elsewhere = json!({SPACE: "b", SPACE_NAME: "SBOM"});
+        let other_scope = json!({TOPIC: "SBOM", SCOPE: "work", SPACE: "c", SPACE_NAME: "SBOM"});
+        let terminals = [
+            terminal("t1", "working", &session),
+            terminal("t2", "idle", &beside),
+            terminal("t3", "idle", &elsewhere),
+            terminal("t4", "idle", &other_scope),
+        ];
+
+        let (renamed, labelled) = renamed(&terminals, Value::Null).await;
+
+        assert_eq!(renamed, Ok(Renamed::Shown));
+        assert_eq!(
+            labelled,
+            [
+                json!({"terminal": "t1", "labels": {TOPIC: "Supply chain", SPACE_NAME: "Supply chain"}}),
+                json!({"terminal": "t2", "labels": {SPACE_NAME: "Supply chain"}}),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_space_the_user_named_keeps_its_name_and_stays_the_one_of_the_topic() {
+        let named = json!({SESSION: "s1", TOPIC: "SBOM", SPACE: "a", SPACE_NAME: "mine"});
+
+        let (renamed, labelled) = renamed(&[terminal("t1", "idle", &named)], Value::Null).await;
+
+        assert_eq!(renamed, Ok(Renamed::NotDisplayed));
+        assert_eq!(
+            labelled,
+            [json!({"terminal": "t1", "labels": {TOPIC: "Supply chain"}})]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_herdr_app_does_not_show_the_new_name_of_a_topic() {
+        let session = json!({SESSION: "s1", TOPIC: "SBOM", SPACE: "a", SPACE_NAME: "SBOM"});
+
+        let (renamed, labelled) =
+            renamed(&[terminal("t1", "idle", &session)], json!({"spaces": []})).await;
+
+        assert_eq!(renamed, Ok(Renamed::NotDisplayed));
+        assert_eq!(labelled[0]["labels"][TOPIC], "Supply chain");
     }
 
     #[tokio::test]
