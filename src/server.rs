@@ -2567,7 +2567,7 @@ mod tests {
                 left_scope: false,
             }
         );
-        assert_eq!(server.list().await.unwrap().topics[0].sessions, 0);
+        assert_eq!(server.list(false).await.unwrap().topics[0].sessions, 0);
     }
 
     #[sqlx::test]
@@ -2579,7 +2579,7 @@ mod tests {
         let left = server(&pool, "s2").unassign(out("s1")).await.unwrap();
 
         assert_eq!(left.pull_requests, [url(1).to_string()]);
-        let list = server(&pool, "s1").list().await.unwrap();
+        let list = server(&pool, "s1").list(false).await.unwrap();
         assert_eq!(list.topics[0].pull_requests, 0);
     }
 
@@ -2615,7 +2615,7 @@ mod tests {
         let left = server(&pool, "s1").unassign(out("s1")).await.unwrap();
 
         assert_eq!(left.pull_requests.len(), 0);
-        let list = server(&pool, "s1").list().await.unwrap();
+        let list = server(&pool, "s1").list(false).await.unwrap();
         assert_eq!(list.topics[0].pull_requests, 1);
     }
 
@@ -2628,7 +2628,7 @@ mod tests {
         let result = server.unassign(out("s2")).await;
 
         assert!(matches!(result, Err(Refusal::ClosedSession(id)) if id == "s2"));
-        assert_eq!(server.list().await.unwrap().topics[0].sessions, 1);
+        assert_eq!(server.list(false).await.unwrap().topics[0].sessions, 1);
     }
 
     fn setting_apart(outcome: Result<bool, BackendError>) -> MockBackend {
@@ -2663,7 +2663,7 @@ mod tests {
         let left = server.unassign(UnassignParams::default()).await.unwrap();
 
         assert_eq!(left.display, DisplayApart::NotMoved);
-        assert_eq!(server.list().await.unwrap().topics[0].sessions, 0);
+        assert_eq!(server.list(false).await.unwrap().topics[0].sessions, 0);
     }
 
     #[sqlx::test]
@@ -2746,7 +2746,7 @@ mod tests {
         let detached = server(&pool, "s1").detach(&detach(&url(1))).await.unwrap();
 
         assert_eq!(detached.topic, "Docs");
-        let topics = server(&pool, "s1").list().await.unwrap().topics;
+        let topics = server(&pool, "s1").list(false).await.unwrap().topics;
         assert!(topics.iter().all(|topic| topic.pull_requests == 0));
     }
 
