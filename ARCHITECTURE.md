@@ -128,9 +128,9 @@ well be done with a topic whose last pull request waits for somebody else.
 
 A finished topic takes nothing new: assigning or starting a session there, attaching a pull request to
 it or parking it is refused until `topic_resume` brings it back. Otherwise work would go on in a topic
-that no list shows. Its name stays taken, and creating a topic under it is refused too: the user says
-whether it is the same work. `session_resume` still opens one of its sessions, to read a conversation
-again, and leaves it finished.
+that no list shows. Its name stays taken, and creating a topic under it, or renaming one to it, is
+refused too: the user says whether it is the same work. `session_resume` still opens one of its
+sessions, to read a conversation again, and leaves it finished.
 
 Resuming reopens what parking or finishing closed, and nothing else: sessions that were already closed stay
 listed, for `session_resume`. Each one reopens with the agent it ran, Claude Code or Pi. A session
