@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,6 +53,10 @@ or to write down where it stands while they go on, that is `topic_update`.
 When the user is done with one session of a topic and says so, close it with `session_close`: the \
 rest of the topic stays open. To close this one, call it last: the session closes as your turn ends.
 
+A topic is over only when the user says so, whatever the state of its sessions and pull requests: call \
+`topic_finish` then, never on your own. Tell the user which pull requests it still reports. A finished \
+topic leaves `topic_list`, and `topic_resume` brings it back.
+
 A pull request opened by a session of a topic, or by its sub-agents, joins the topic by itself. \
 `pr_attach` is for the others: call it as soon as this session takes on a pull request it did not \
 open, such as a bot's, and once for each. It needs no topic: never pick or create one for that. Give the user the URL of each one you mention, and what holds it.
@@ -76,6 +81,14 @@ struct CreateParams {
     name: String,
     /// What the topic is meant to achieve, in one or two sentences.
     goal: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListParams {
+    /// Lists the finished topics instead of the others.
+    #[serde(default)]
+    finished: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -142,6 +155,18 @@ struct ParkParams {
     topic: Option<String>,
     /// Where the work stands, for whoever resumes the topic: done, left to do, undecided.
     note: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FinishParams {
+    /// The topic to finish. Leave out for the topic of this session.
+    #[serde(default)]
+    topic: Option<String>,
+    /// What came out of the work, for whoever looks the topic up later. Replaces the note it has:
+    /// leave out to keep that one.
+    #[serde(default)]
+    note: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -270,9 +295,28 @@ struct Parked {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct Finished {
+    topic: String,
+    /// The titles of the sessions that were closed.
+    closed: Vec<String>,
+    /// Whether this session belongs to the topic, and closes as soon as this turn ends.
+    closes_this_session: bool,
+    /// The pull requests still open, drafts included, and those whose state could not be read: tell
+    /// the user.
+    pull_requests: Vec<PullRequestView>,
+}
+
+/// What putting a topic away did to its sessions.
+struct PutAway {
+    /// The titles of the sessions that were closed.
+    closed: Vec<String>,
+    closes_this_session: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 struct Resumed {
     topic: TopicView,
-    /// What became of each session that was open when the topic was parked.
+    /// What became of each session that was open when the topic was parked or finished.
     reopened: Vec<Reopened>,
 }
 
@@ -376,6 +420,8 @@ struct TopicView {
     goal: String,
     /// Where the work stood when the note was last written.
     note: Option<String>,
+    /// Whether the user is done with it: `topic_resume` brings it back.
+    finished: bool,
     sessions: Vec<SessionView>,
     /// The oldest first.
     pull_requests: Vec<PullRequestView>,
@@ -413,14 +459,22 @@ enum Refusal {
     Name(#[from] InvalidName),
     #[error(transparent)]
     Url(#[from] InvalidUrl),
-    #[error("no topic is called `{name}`{}. {}", within(.scope), known(.topics))]
+    #[error("no topic is called `{name}`{}. {}", within(.scope), .topics)]
     NoSuchTopic {
         scope: String,
         name: TopicName,
-        topics: Vec<String>,
+        topics: Names,
     },
-    #[error("this session has no topic: name one. {}", known(.0))]
-    NoCurrentTopic(Vec<String>),
+    #[error("this session has no topic: name one. {0}")]
+    NoCurrentTopic(Names),
+    #[error(
+        "the topic `{0}` is finished: ask the user whether to bring it back with `topic_resume` first, or to use another topic"
+    )]
+    Finished(String),
+    #[error(
+        "a finished topic is already called `{0}`: ask the user whether to bring it back with `topic_resume`, or to give the new one another name"
+    )]
+    FinishedName(String),
     #[error(
         "no session has the id `{0}`: `session_list` gives those of the open sessions, and `topic_show` those of a topic"
     )]
@@ -483,11 +537,33 @@ fn within(scope: &str) -> String {
     }
 }
 
-fn known(topics: &[String]) -> String {
-    if topics.is_empty() {
-        "There is no topic yet: `topic_create` makes one".to_owned()
+/// The topics a refusal offers instead. The finished ones are only counted: their list never stops
+/// growing.
+#[derive(Debug, PartialEq, Eq)]
+struct Names {
+    active: Vec<String>,
+    finished: usize,
+}
+
+impl fmt::Display for Names {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.active.as_slice(), self.finished) {
+            ([], 0) => return f.write_str("There is no topic yet: `topic_create` makes one"),
+            ([], _) => f.write_str("Every topic is finished")?,
+            (active, _) => write!(f, "The topics are: {}", active.join(", "))?,
+        }
+        if self.finished > 0 {
+            f.write_str(". `topic_list` gives the finished ones with `finished`")?;
+        }
+        Ok(())
+    }
+}
+
+fn active(topic: Topic) -> Result<Topic, Refusal> {
+    if topic.finished {
+        Err(Refusal::Finished(topic.name))
     } else {
-        format!("The topics are: {}", topics.join(", "))
+        Ok(topic)
     }
 }
 
@@ -527,11 +603,14 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 
     #[tool(
-        description = "Lists every topic, and says which one this session belongs to.",
+        description = "Lists the topics, and says which one this session belongs to. The finished ones are left out, unless asked for.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
-    async fn topic_list(&self) -> Result<Json<TopicList>, String> {
-        self.list().await.map(Json).map_err(refused)
+    async fn topic_list(
+        &self,
+        Parameters(params): Parameters<ListParams>,
+    ) -> Result<Json<TopicList>, String> {
+        self.list(params.finished).await.map(Json).map_err(refused)
     }
 
     #[tool(
@@ -617,7 +696,22 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 
     #[tool(
-        description = "Resumes a topic: gives its note, and reopens the sessions that were open when it was parked, with their conversations.",
+        description = "Marks a topic as finished, when the user says it is: closes its open sessions, and takes it out of `topic_list`. Nothing is deleted, and `topic_resume` brings it back. Refused while one of its sessions is busy.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn topic_finish(
+        &self,
+        Parameters(params): Parameters<FinishParams>,
+    ) -> Result<Json<Finished>, String> {
+        self.finish(&params).await.map(Json).map_err(refused)
+    }
+
+    #[tool(
+        description = "Resumes a parked or finished topic: gives its note, and reopens the sessions that were open when it was put away, with their conversations.",
         annotations(
             destructive_hint = false,
             idempotent_hint = true,
@@ -839,17 +933,27 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
 
     async fn create(&self, params: &CreateParams) -> Result<TopicView, Refusal> {
         let name = TopicName::parse(&params.name)?;
-        self.store
-            .create_topic(&self.scope().await?, &name, params.goal.trim())
-            .await?;
+        let scope = self.scope().await?;
+        let created = self
+            .store
+            .create_topic(&scope, &name, params.goal.trim())
+            .await;
+        if matches!(created, Err(StoreError::TopicExists(_)))
+            && let Some(topic) = self.store.topic(&scope, &name).await?
+            && topic.finished
+        {
+            return Err(Refusal::FinishedName(topic.name));
+        }
+        created?;
         tracing::info!(topic = %name, "topic created");
         self.view(self.find(&name).await?).await
     }
 
-    async fn list(&self) -> Result<TopicList, Refusal> {
+    async fn list(&self, finished: bool) -> Result<TopicList, Refusal> {
         let scope = self.scope().await?;
-        let topics = self.store.topics(&scope).await?;
-        tracing::debug!(%scope, count = topics.len(), "topics listed");
+        let mut topics = self.store.topics(&scope).await?;
+        topics.retain(|topic| topic.finished == finished);
+        tracing::debug!(%scope, finished, count = topics.len(), "topics listed");
         Ok(TopicList {
             scope: Some(scope).filter(|scope| !scope.is_empty()),
             current: self.current().await?.map(|topic| topic.name),
@@ -923,7 +1027,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             None => None,
         };
         let named = match &params.topic {
-            Some(name) => Some(self.find(&TopicName::parse(name)?).await?),
+            Some(name) => Some(self.find_active(&TopicName::parse(name)?).await?),
             None => None,
         };
         let follows = named
@@ -931,8 +1035,9 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             .is_none_or(|named| of_session.as_ref().is_some_and(|of| of.id == named.id));
         let topic = match (session, named) {
             (Some(session), named) if follows => {
+                let topic = named.or(of_session).map(active).transpose()?;
                 self.store.hand_over(&url, session).await?;
-                named.or(of_session)
+                topic
             }
             (_, Some(named)) if params.session.is_some() => {
                 return Err(Refusal::OtherTopic(named.name));
@@ -953,12 +1058,53 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 
     async fn park(&self, params: &ParkParams) -> Result<Parked, Refusal> {
-        let topic = self.named_or_current(params.topic.as_deref()).await?;
+        let topic = active(self.named_or_current(params.topic.as_deref()).await?)?;
         let note = params.note.trim();
         if note.is_empty() {
             return Err(Refusal::NoNote);
         }
+        let put_away = self.put_away(&topic, Some(note), false).await?;
+        tracing::info!(topic = %topic.name, closed = put_away.closed.len(), "topic parked");
+        Ok(Parked {
+            topic: topic.name,
+            closed: put_away.closed,
+            closes_this_session: put_away.closes_this_session,
+        })
+    }
+
+    async fn finish(&self, params: &FinishParams) -> Result<Finished, Refusal> {
+        let topic = self.named_or_current(params.topic.as_deref()).await?;
+        let note = params.note.as_deref().map(str::trim);
+        let note = note.filter(|note| !note.is_empty());
+        let put_away = self.put_away(&topic, note, true).await?;
         let sessions = self.store.sessions(&topic).await?;
+        let mut pull_requests = self.pull_requests(&topic, &sessions).await?;
+        pull_requests.retain(|pull_request| match pull_request.state {
+            PullRequestState::Draft | PullRequestState::Open | PullRequestState::Unknown => true,
+            PullRequestState::Merged | PullRequestState::Closed => false,
+        });
+        tracing::info!(
+            topic = %topic.name,
+            closed = put_away.closed.len(),
+            pull_requests = pull_requests.len(),
+            "topic finished"
+        );
+        Ok(Finished {
+            topic: topic.name,
+            closed: put_away.closed,
+            closes_this_session: put_away.closes_this_session,
+            pull_requests,
+        })
+    }
+
+    /// Closes the open sessions of a topic, once sure that none of them is busy.
+    async fn put_away(
+        &self,
+        topic: &Topic,
+        note: Option<&str>,
+        finished: bool,
+    ) -> Result<PutAway, Refusal> {
+        let sessions = self.store.sessions(topic).await?;
         let states = self.known_states(&sessions).await?;
         let open: Vec<_> = sessions
             .iter()
@@ -984,16 +1130,16 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                 (session.id.as_str(), agent)
             })
             .collect();
-        self.store.park(&topic, note, &reopened_with).await?;
+        self.store
+            .put_away(topic, note, finished, &reopened_with)
+            .await?;
         for session in &others {
             self.backend.close(session.id.clone()).await?;
         }
         for session in &own {
             self.close_after_this_turn(session.id.clone());
         }
-        tracing::info!(topic = %topic.name, closed = others.len(), "topic parked");
-        Ok(Parked {
-            topic: topic.name,
+        Ok(PutAway {
             closed: others.iter().map(|session| session.title.clone()).collect(),
             closes_this_session: !own.is_empty(),
         })
@@ -1074,10 +1220,14 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 
     async fn resume(&self, name: &str) -> Result<Resumed, Refusal> {
-        let topic = self.find(&TopicName::parse(name)?).await?;
+        let mut topic = self.find(&TopicName::parse(name)?).await?;
         let mut parked = self.store.sessions(&topic).await?;
         parked.retain(|session| session.reopen);
         let states = self.known_states(&parked).await?;
+        if topic.finished {
+            self.store.reactivate(&topic).await?;
+            topic.finished = false;
+        }
         let mut reopened = Vec::new();
         for session in parked {
             let (id, title) = (session.id.clone(), session.title.clone());
@@ -1154,8 +1304,8 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         }
         check_directory(&params.directory).await?;
         let topic = match &params.topic {
-            Some(name) => Some(self.find(&TopicName::parse(name)?).await?),
-            None => self.current().await?,
+            Some(name) => Some(self.find_active(&TopicName::parse(name)?).await?),
+            None => self.current().await?.map(active).transpose()?,
         };
         if let Some(topic) = &topic
             && let Some(scope) = self.scopes.of(&params.directory)
@@ -1377,7 +1527,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     }
 
     async fn assign(&self, params: AssignParams) -> Result<Assigned, Refusal> {
-        let topic = self.find(&TopicName::parse(&params.topic)?).await?;
+        let topic = self.find_active(&TopicName::parse(&params.topic)?).await?;
         let title = params
             .title
             .map(|title| title.trim().to_owned())
@@ -1490,9 +1640,19 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         }
     }
 
-    async fn names(&self) -> Result<Vec<String>, Refusal> {
+    /// A topic that can take a session or a pull request.
+    async fn find_active(&self, name: &TopicName) -> Result<Topic, Refusal> {
+        active(self.find(name).await?)
+    }
+
+    async fn names(&self) -> Result<Names, Refusal> {
         let topics = self.store.topics(&self.scope().await?).await?;
-        Ok(topics.into_iter().map(|topic| topic.name).collect())
+        let (finished, active): (Vec<_>, Vec<_>) =
+            topics.into_iter().partition(|topic| topic.finished);
+        Ok(Names {
+            active: active.into_iter().map(|topic| topic.name).collect(),
+            finished: finished.len(),
+        })
     }
 
     async fn view(&self, topic: Topic) -> Result<TopicView, Refusal> {
@@ -1508,6 +1668,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             name: topic.name,
             goal: topic.goal,
             note: topic.note,
+            finished: topic.finished,
             sessions: sessions
                 .into_iter()
                 .map(|session| SessionView {
@@ -1793,7 +1954,7 @@ mod tests {
             .await
             .unwrap();
 
-        let list = server(&pool, "s1").list().await.unwrap();
+        let list = server(&pool, "s1").list(false).await.unwrap();
         assert_eq!(list.topics[0].pull_requests, 1);
     }
 
@@ -1900,7 +2061,10 @@ mod tests {
 
         work.assign(to("SBOM", Some("api"), None)).await.unwrap();
 
-        let (work, home) = (work.list().await.unwrap(), home.list().await.unwrap());
+        let (work, home) = (
+            work.list(false).await.unwrap(),
+            home.list(false).await.unwrap(),
+        );
         assert_eq!(
             (work.scope.as_deref(), work.topics[0].sessions),
             (Some("work"), 1)
@@ -2028,7 +2192,7 @@ mod tests {
         work.assign(to("SBOM", Some("api"), None)).await.unwrap();
 
         let list = scoped(&pool, "s1", "/tmp/worktree", Detached)
-            .list()
+            .list(false)
             .await
             .unwrap();
 
@@ -2052,9 +2216,9 @@ mod tests {
 
         work.adopt().await.unwrap();
 
-        assert_eq!(work.names().await.unwrap(), ["All"]);
+        assert_eq!(work.names().await.unwrap().active, ["All"]);
         assert_eq!(
-            server(&pool, "s9").names().await.unwrap(),
+            server(&pool, "s9").names().await.unwrap().active,
             ["Mixed", "None"]
         );
     }
@@ -2209,7 +2373,7 @@ mod tests {
             .await
             .unwrap();
 
-        let topics = server(&pool, "s1").list().await.unwrap().topics;
+        let topics = server(&pool, "s1").list(false).await.unwrap().topics;
         let counts: Vec<_> = topics
             .iter()
             .map(|t| (t.name.as_str(), t.pull_requests))
@@ -2517,7 +2681,7 @@ mod tests {
         assigned(&pool, "s1", "SBOM").await;
         assigned(&pool, "s2", "SBOM").await;
 
-        let list = server(&pool, "s1").list().await.unwrap();
+        let list = server(&pool, "s1").list(false).await.unwrap();
 
         assert_eq!(list.current.as_deref(), Some("SBOM"));
         let counts: Vec<_> = list
@@ -2638,7 +2802,7 @@ mod tests {
 
         assert_eq!(parked.closed, ["work of s1"]);
         assert!(!parked.closes_this_session);
-        let entry = &server.list().await.unwrap().topics[0];
+        let entry = &server.list(false).await.unwrap().topics[0];
         assert_eq!(
             (entry.note.as_deref(), entry.parked),
             (Some("half done"), true)
@@ -2724,7 +2888,296 @@ mod tests {
             (launch.session.as_str(), launch.start),
             ("s1", Start::Resume)
         );
-        assert!(!server.list().await.unwrap().topics[0].parked);
+        assert!(!server.list(false).await.unwrap().topics[0].parked);
+    }
+
+    fn finish(note: Option<&str>) -> FinishParams {
+        FinishParams {
+            topic: Some("SBOM".to_owned()),
+            note: note.map(ToOwned::to_owned),
+        }
+    }
+
+    /// Lets `s1` close, the only session left open.
+    fn closing_s1() -> MockBackend {
+        let mut backend = in_states(&[("s1", SessionState::Waiting), ("s2", SessionState::Closed)]);
+        backend
+            .expect_close()
+            .withf(|id| id == "s1")
+            .returning(|_| Box::pin(async { Ok(()) }));
+        backend
+    }
+
+    async fn finished(pool: &SqlitePool) {
+        two_sessions(pool).await;
+        with_backend(pool, "s9", closing_s1())
+            .finish(&finish(Some("shipped")))
+            .await
+            .unwrap();
+    }
+
+    fn names(list: &TopicList) -> Vec<&str> {
+        list.topics
+            .iter()
+            .map(|topic| topic.name.as_str())
+            .collect()
+    }
+
+    #[sqlx::test]
+    async fn finishing_closes_the_open_sessions(pool: SqlitePool) {
+        two_sessions(&pool).await;
+
+        let finished = with_backend(&pool, "s9", closing_s1())
+            .finish(&finish(None))
+            .await
+            .unwrap();
+
+        assert_eq!(finished.closed, ["work of s1"]);
+        assert!(!finished.closes_this_session);
+        assert_eq!(finished.pull_requests, []);
+    }
+
+    #[sqlx::test]
+    async fn a_finished_topic_is_listed_only_when_asked_for(pool: SqlitePool) {
+        finished(&pool).await;
+        topic(&pool, "Docs").await;
+        let server = server(&pool, "s9");
+
+        let (active, finished) = (server.list(false).await, server.list(true).await);
+
+        assert_eq!(names(&active.unwrap()), ["Docs"]);
+        assert_eq!(names(&finished.unwrap()), ["SBOM"]);
+    }
+
+    #[sqlx::test]
+    async fn a_busy_session_keeps_its_topic_from_finishing(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        for busy in [
+            SessionState::Working,
+            SessionState::NeedsUser,
+            SessionState::Unknown,
+        ] {
+            let mut backend = in_states(&[("s1", SessionState::Waiting), ("s2", busy)]);
+            backend.expect_close().never();
+            let server = with_backend(&pool, "s9", backend);
+
+            let result = server.finish(&finish(None)).await;
+
+            assert!(matches!(result, Err(Refusal::Busy(_))), "{busy:?}");
+            assert_eq!(names(&server.list(false).await.unwrap()), ["SBOM"]);
+        }
+    }
+
+    #[sqlx::test]
+    async fn the_calling_session_finishes_its_own_topic_before_it_closes(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let mut backend = in_states(&[("s1", SessionState::Working), ("s2", SessionState::Closed)]);
+        backend
+            .expect_settled()
+            .returning(|_| Box::pin(std::future::pending()));
+        backend.expect_close().never();
+        let params = FinishParams {
+            topic: None,
+            note: None,
+        };
+
+        let finished = with_backend(&pool, "s1", backend)
+            .finish(&params)
+            .await
+            .unwrap();
+
+        assert_eq!(finished.topic, "SBOM");
+        assert!(finished.closes_this_session);
+    }
+
+    #[sqlx::test]
+    async fn finishing_without_a_note_keeps_the_one_of_the_topic(pool: SqlitePool) {
+        parked(&pool).await;
+        let server = with_backend(&pool, "s9", closing_s1());
+
+        server.finish(&finish(Some(" "))).await.unwrap();
+
+        let view = server.show(Some("SBOM")).await.unwrap();
+        assert_eq!(view.note.as_deref(), Some("half done"));
+        assert!(view.finished);
+    }
+
+    #[sqlx::test]
+    async fn finishing_with_a_note_replaces_the_one_of_the_topic(pool: SqlitePool) {
+        parked(&pool).await;
+        let server = with_backend(&pool, "s9", closing_s1());
+
+        server.finish(&finish(Some("shipped"))).await.unwrap();
+
+        let view = server.show(Some("SBOM")).await.unwrap();
+        assert_eq!(view.note.as_deref(), Some("shipped"));
+    }
+
+    #[sqlx::test]
+    async fn finishing_reports_the_pull_requests_not_known_to_be_over(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let store = Store::from(pool.clone());
+        for number in 1..=5 {
+            store.record(&url(number), "s1").await.unwrap();
+        }
+        let mut forge = MockForge::new();
+        forge.expect_pull_requests().returning(|_| {
+            let states = [
+                (1, PullRequestState::Open),
+                (2, PullRequestState::Draft),
+                (3, PullRequestState::Merged),
+                (4, PullRequestState::Closed),
+            ];
+            let read = states.map(|(number, state)| {
+                let pull_request = PullRequest {
+                    title: "ship it".to_owned(),
+                    state,
+                    checks: None,
+                    review: None,
+                    conflicts: None,
+                };
+                (url(number), pull_request)
+            });
+            Box::pin(async move { HashMap::from(read) })
+        });
+        let server = TopicServer {
+            forge: Arc::new(forge),
+            ..with_backend(&pool, "s9", closing_s1())
+        };
+
+        let finished = server.finish(&finish(None)).await.unwrap();
+
+        let reported: Vec<_> = finished
+            .pull_requests
+            .into_iter()
+            .map(|pull_request| (pull_request.url, pull_request.state))
+            .collect();
+        assert_eq!(
+            reported,
+            [
+                (url(1).to_string(), PullRequestState::Open),
+                (url(2).to_string(), PullRequestState::Draft),
+                (url(5).to_string(), PullRequestState::Unknown),
+            ]
+        );
+    }
+
+    #[sqlx::test]
+    async fn resuming_a_finished_topic_brings_it_back_with_what_finishing_closed(pool: SqlitePool) {
+        finished(&pool).await;
+        let mut backend = in_states(&[("s1", SessionState::Closed), ("s2", SessionState::Closed)]);
+        let _launches = opens(&mut backend, Ok(Opened::Ready));
+        let server = with_backend(&pool, "s9", backend);
+
+        let resumed = server.resume("SBOM").await.unwrap();
+
+        let reopened: Vec<_> = resumed.reopened.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(reopened, ["s1"]);
+        assert!(!resumed.topic.finished);
+        assert_eq!(names(&server.list(false).await.unwrap()), ["SBOM"]);
+    }
+
+    #[sqlx::test]
+    async fn a_topic_finished_while_parked_still_reopens_what_parking_closed(pool: SqlitePool) {
+        parked(&pool).await;
+        let states = [("s1", SessionState::Closed), ("s2", SessionState::Closed)];
+        let mut backend = in_states(&states);
+        let _launches = opens(&mut backend, Ok(Opened::Ready));
+        let server = with_backend(&pool, "s9", backend);
+        server.finish(&finish(None)).await.unwrap();
+
+        let resumed = server.resume("SBOM").await.unwrap();
+
+        let reopened: Vec<_> = resumed.reopened.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(reopened, ["s1"]);
+    }
+
+    #[sqlx::test]
+    async fn reopening_one_session_leaves_its_topic_finished(pool: SqlitePool) {
+        finished(&pool).await;
+        let mut backend = in_states(&[("s1", SessionState::Closed)]);
+        let _launches = opens(&mut backend, Ok(Opened::Ready));
+        let server = with_backend(&pool, "s9", backend);
+
+        server.resume_session("s1").await.unwrap();
+
+        assert_eq!(names(&server.list(true).await.unwrap()), ["SBOM"]);
+    }
+
+    #[sqlx::test]
+    async fn a_finished_topic_takes_no_session(pool: SqlitePool) {
+        finished(&pool).await;
+
+        let result = server(&pool, "s3")
+            .assign(to("SBOM", Some("more"), None))
+            .await;
+
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "the topic `SBOM` is finished: ask the user whether to bring it back with \
+             `topic_resume` first, or to use another topic"
+        );
+    }
+
+    #[sqlx::test]
+    async fn no_session_starts_in_a_finished_topic(pool: SqlitePool) {
+        finished(&pool).await;
+        for (caller, topic) in [("s9", Some("SBOM")), ("s1", None)] {
+            let mut backend = MockBackend::new();
+            backend.expect_open().never();
+
+            let result = with_backend(&pool, caller, backend)
+                .start(brief(topic))
+                .await;
+
+            assert!(matches!(result, Err(Refusal::Finished(_))), "{caller}");
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_finished_topic_takes_no_pull_request(pool: SqlitePool) {
+        finished(&pool).await;
+        for (caller, topic) in [("s9", Some("SBOM")), ("s1", None)] {
+            let result = server(&pool, caller).attach(&attach(&url(1), topic)).await;
+
+            assert!(matches!(result, Err(Refusal::Finished(_))), "{caller}");
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_finished_topic_is_not_parked(pool: SqlitePool) {
+        finished(&pool).await;
+
+        let result = server(&pool, "s9").park(&note("n")).await;
+
+        assert!(matches!(result, Err(Refusal::Finished(_))));
+    }
+
+    #[sqlx::test]
+    async fn the_name_of_a_finished_topic_stays_taken(pool: SqlitePool) {
+        finished(&pool).await;
+
+        let result = server(&pool, "s9").create(&sbom()).await;
+
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "a finished topic is already called `SBOM`: ask the user whether to bring it back with \
+             `topic_resume`, or to give the new one another name"
+        );
+    }
+
+    #[sqlx::test]
+    async fn an_unknown_topic_is_refused_without_naming_the_finished_ones(pool: SqlitePool) {
+        finished(&pool).await;
+        topic(&pool, "Docs").await;
+
+        let refusal = server(&pool, "s9").show(Some("SBOMs")).await.unwrap_err();
+
+        assert_eq!(
+            refusal.to_string(),
+            "no topic is called `SBOMs`. The topics are: Docs. `topic_list` gives the finished ones \
+             with `finished`"
+        );
     }
 
     fn in_pi(id: &str) -> OpenSession {
@@ -2801,7 +3254,7 @@ mod tests {
         let resumed = server.resume("SBOM").await.unwrap();
 
         assert_eq!(resumed.reopened[0].outcome, ReopenOutcome::Failed);
-        assert!(server.list().await.unwrap().topics[0].parked);
+        assert!(server.list(false).await.unwrap().topics[0].parked);
     }
 
     #[sqlx::test]
@@ -2869,7 +3322,7 @@ mod tests {
         );
         assert_eq!(closed.try_recv().as_deref(), Ok("s1"));
         assert!(closed.try_recv().is_err());
-        assert_eq!(server.list().await.unwrap().topics[0].sessions, 2);
+        assert_eq!(server.list(false).await.unwrap().topics[0].sessions, 2);
     }
 
     #[sqlx::test]
@@ -2904,7 +3357,7 @@ mod tests {
 
         server.close(&closing(Some("s1"))).await.unwrap();
 
-        assert!(!server.list().await.unwrap().topics[0].parked);
+        assert!(!server.list(false).await.unwrap().topics[0].parked);
     }
 
     #[sqlx::test]

@@ -31,6 +31,7 @@ pub struct Topic {
     pub name: String,
     pub goal: String,
     pub note: Option<String>,
+    pub finished: bool,
 }
 
 impl Topic {
@@ -55,6 +56,7 @@ pub struct TopicSummary {
     pub name: String,
     pub goal: String,
     pub note: Option<String>,
+    pub finished: bool,
     pub sessions: i64,
     /// Whether sessions wait to be reopened with the topic.
     pub parked: bool,
@@ -83,7 +85,7 @@ pub struct Session {
     pub title: String,
     pub directory: String,
     pub model: Option<String>,
-    /// Whether it was open when its topic was parked, and has not been reopened since.
+    /// Whether it was open when its topic was parked or finished, and has not been reopened since.
     pub reopen: bool,
     pub agent: AgentKind,
 }
@@ -181,7 +183,7 @@ impl Store {
 
     pub async fn topic(&self, scope: &str, name: &TopicName) -> Result<Option<Topic>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT id, scope, name, goal, note FROM topics WHERE scope = ? AND name = ?",
+            "SELECT id, scope, name, goal, note, finished FROM topics WHERE scope = ? AND name = ?",
         )
         .bind(scope)
         .bind(name.as_str())
@@ -217,17 +219,19 @@ impl Store {
         .await?)
     }
 
-    /// Keeps `note` on the topic, and marks `open` as the sessions to reopen with it, each with the
-    /// agent it runs.
-    pub async fn park(
+    /// Parks or finishes a topic. A new `note` replaces the one it has, and `open` are the sessions
+    /// to reopen with it, each with the agent it runs.
+    pub async fn put_away(
         &self,
         topic: &Topic,
-        note: &str,
+        note: Option<&str>,
+        finished: bool,
         open: &[(&str, AgentKind)],
     ) -> Result<(), StoreError> {
         let mut transaction = self.pool.begin().await?;
-        sqlx::query("UPDATE topics SET note = ? WHERE id = ?")
+        sqlx::query("UPDATE topics SET note = coalesce(?, note), finished = ? WHERE id = ?")
             .bind(note)
+            .bind(finished)
             .bind(topic.id)
             .execute(&mut *transaction)
             .await?;
@@ -239,6 +243,15 @@ impl Store {
                 .await?;
         }
         transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Brings a finished topic back among the active ones.
+    pub async fn reactivate(&self, topic: &Topic) -> Result<(), StoreError> {
+        sqlx::query("UPDATE topics SET finished = 0 WHERE id = ?")
+            .bind(topic.id)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -390,6 +403,22 @@ mod tests {
             .await;
 
         assert_eq!(topic.unwrap().unwrap().goal, "ship them");
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_topic_made_before_topics_could_finish_is_active(pool: SqlitePool) {
+        let schema = include_str!("../migrations/0001_schema.sql");
+        sqlx::raw_sql(schema).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO topics (scope, name, goal) VALUES ('', 'SBOM', '')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let migration = include_str!("../migrations/0003_finished_topics.sql");
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+
+        let topics = Store::from(pool).topics("").await.unwrap();
+        assert!(!topics[0].finished);
     }
 
     #[tokio::test]

@@ -65,11 +65,12 @@ topic and starts with none.
 | Tool | Effect |
 | --- | --- |
 | `topic_create` | creates a topic from a name and a goal |
-| `topic_list` | lists the topics, and the one of the calling session |
+| `topic_list` | lists the topics, and the one of the calling session; the finished ones only when asked for |
 | `topic_show` | gives a topic's sessions and pull requests; the calling session's topic by default |
 | `topic_update` | changes the name, the goal or the note of a topic, the calling session's by default, and closes nothing |
 | `topic_park` | keeps a note on a topic and closes its open sessions |
-| `topic_resume` | gives the note, and reopens the sessions that parking closed |
+| `topic_finish` | takes a topic out of the list, closes its open sessions, and reports the pull requests still open |
+| `topic_resume` | brings a parked or finished topic back: gives the note, and reopens the sessions that were closed with it |
 | `session_list` | lists the open sessions, those without a topic included |
 | `session_assign` | puts a session, the calling one by default, in an existing topic, and moves it there on screen |
 | `pr_attach` | says which session takes care of a pull request, the calling one by default |
@@ -100,7 +101,7 @@ The display carries the name of the topic, so a new name goes to the database fi
 display, and stands even when the display does not follow: the answer says so. The other servers of the
 topic read its name from the database each time they need it, so none puts the former one back.
 
-## Parking and resuming
+## Parking, finishing and resuming
 
 Parking checks every session before it touches one. A session on a turn, or waiting for an answer
 only the user can give, refuses the whole call. fil then saves the note and which sessions are
@@ -114,7 +115,19 @@ The calling session often belongs to the topic it parks, or closes itself. Closi
 agent, and the server with it, so the server answers first and closes the session once the agent's
 turn is over.
 
-Resuming reopens what parking closed, and nothing else: sessions that were already closed stay
+Finishing a topic closes its sessions under the same rules, and marks it as finished. Nothing is
+deleted: its sessions, pull requests and note stay. A note is optional, since a finished topic has
+nothing left to hand over, and without one the topic keeps the note it has. The answer lists the pull
+requests still open, and those that could not be read. They do not hold the topic back: the user may
+well be done with a topic whose last pull request waits for somebody else.
+
+A finished topic takes nothing new: assigning or starting a session there, attaching a pull request to
+it or parking it is refused until `topic_resume` brings it back. Otherwise work would go on in a topic
+that no list shows. Its name stays taken, and creating a topic under it is refused too: the user says
+whether it is the same work. `session_resume` still opens one of its sessions, to read a conversation
+again, and leaves it finished.
+
+Resuming reopens what parking or finishing closed, and nothing else: sessions that were already closed stay
 listed, for `session_resume`. Each one reopens with the agent it ran, Claude Code or Pi. A session
 leaves the list of those to reopen only once it is open, so resuming again retries the ones that
 failed. One whose directory is gone, such as a removed git worktree, is reported: the agent can
