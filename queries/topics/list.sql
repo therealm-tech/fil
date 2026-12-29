@@ -2,6 +2,7 @@ SELECT
     topics.name,
     topics.goal,
     topics.note,
+    topics.finished,
     count(sessions.id) AS sessions,
     coalesce(max(sessions.reopen), 0) AS parked,
     (

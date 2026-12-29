@@ -12,7 +12,8 @@ works on.
 
 The user talks to their agent ("this one is for the SBOM rollout", "what is in that topic?") and
 the agent calls fil. Parking a topic keeps a note of where the work stands and closes its sessions;
-resuming it reopens them with their conversations.
+resuming it reopens them with their conversations. Finishing a topic closes its sessions too, and takes
+it out of the list without deleting anything.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the reasoning behind it.
 
@@ -209,6 +210,8 @@ takes [herdr](#herdr) or [herdr-core](#herdr-core).
 - "Rename this topic to supply chain."
 - "Park this topic."
 - "Back to the SBOM rollout: where was I?"
+- "The SBOM rollout is finished."
+- "Which topics did I finish?"
 
 ## herdr
 
