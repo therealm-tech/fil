@@ -274,7 +274,8 @@ impl Store {
         )
     }
 
-    /// Remembers which session opened a pull request, which follows the topic of that session.
+    /// Remembers which session opened a pull request, which follows the topic of that session. Does
+    /// nothing for one that was detached.
     pub async fn record(&self, url: &PullRequestUrl, session: &str) -> Result<(), StoreError> {
         sqlx::query(include_str!("../queries/pull_requests/record.sql"))
             .bind(url.as_str())
@@ -315,6 +316,7 @@ impl Store {
 
     /// Hands a pull request to a session, whose topic it follows from then on.
     pub async fn hand_over(&self, url: &PullRequestUrl, session: &str) -> Result<(), StoreError> {
+        self.take_back(url).await?;
         sqlx::query(include_str!("../queries/pull_requests/hand_over.sql"))
             .bind(url.as_str())
             .bind(session)
@@ -325,9 +327,55 @@ impl Store {
 
     /// Puts a pull request in a topic, whatever the topic of the session it belongs to.
     pub async fn attach(&self, url: &PullRequestUrl, topic: &Topic) -> Result<(), StoreError> {
+        self.take_back(url).await?;
         sqlx::query(include_str!("../queries/pull_requests/attach.sql"))
             .bind(url.as_str())
             .bind(topic.id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Takes a pull request from its topic and its session, whose link would put it back in one.
+    /// `record` leaves it out from then on.
+    pub async fn detach(&self, url: &PullRequestUrl) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("INSERT OR IGNORE INTO detached_pull_requests (url) VALUES (?)")
+            .bind(url.as_str())
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query("DELETE FROM pull_requests WHERE url = ?")
+            .bind(url.as_str())
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Lets a detached pull request be recorded again.
+    async fn take_back(&self, url: &PullRequestUrl) -> Result<(), StoreError> {
+        sqlx::query("DELETE FROM detached_pull_requests WHERE url = ?")
+            .bind(url.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The pull requests that are in a topic only through this session.
+    pub async fn followers(&self, session: &str) -> Result<Vec<Opened>, StoreError> {
+        Ok(sqlx::query_as(
+            "SELECT url, session_id FROM pull_requests \
+             WHERE session_id = ? AND topic_id IS NULL ORDER BY id",
+        )
+        .bind(session)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Forgets a session, which leaves its topic with the pull requests that follow it.
+    pub async fn forget_session(&self, id: &str) -> Result<(), StoreError> {
+        sqlx::query("DELETE FROM sessions WHERE id = ?")
+            .bind(id)
             .execute(&self.pool)
             .await?;
         Ok(())

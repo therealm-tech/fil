@@ -494,6 +494,33 @@ impl<C: Core> Backend for HerdrCore<C> {
         }
     }
 
+    async fn set_apart(&self, session: String, topic: Group, title: String) -> Outcome<bool> {
+        let _grouping = self.grouping.lock().await;
+        let terminals = self.terminals().await?;
+        let found = terminals
+            .iter()
+            .find(|terminal| terminal.session() == Some(&session));
+        let Some(terminal) = found else {
+            return Ok(false);
+        };
+        let app_arranges = self.app_arranges().await?;
+        // Even under the Herdr app, which ignores them: the next session of the topic would
+        // otherwise join the space of this one.
+        if terminal.belongs_to(&topic) {
+            let wanted = labels([
+                (SPACE, &new_id()),
+                (SPACE_NAME, &title),
+                (TAB, &new_id()),
+                (TAB_NAME, &title),
+                // An empty label is removed.
+                (TOPIC, ""),
+                (SCOPE, ""),
+            ]);
+            self.label(&terminal.address, wanted.into()).await?;
+        }
+        Ok(!app_arranges)
+    }
+
     async fn name(&self, session: String, title: Option<String>) -> Outcome<bool> {
         let terminals = self.terminals().await?;
         let found = terminals
@@ -824,6 +851,46 @@ mod tests {
 
         assert_eq!(renamed, Ok(Renamed::NotDisplayed));
         assert_eq!(labelled[0]["labels"][TOPIC], "Supply chain");
+    }
+
+    async fn set_apart_from(name: &str, layout: Value) -> (Outcome<bool>, Vec<Value>) {
+        let labels = json!({SESSION: "s1", TOPIC: "SBOM", SPACE: "space-1", TAB: "tab-1"});
+        let (herdr_core, calls) = core(vec![
+            listed(&[terminal("t1", "working", &labels)]),
+            ("doc.get", json!({"value": layout, "version": 0})),
+        ]);
+        let apart = herdr_core
+            .set_apart("s1".to_owned(), topic("", name), "shared CI".to_owned())
+            .await;
+        (apart, sent(&calls, "terminal.label"))
+    }
+
+    #[tokio::test]
+    async fn a_session_leaves_the_space_of_its_topic_for_one_of_its_own() {
+        let (apart, labelled) = set_apart_from("SBOM", Value::Null).await;
+
+        assert_eq!(apart, Ok(true));
+        let labels = &labelled[0]["labels"];
+        assert_ne!(labels[SPACE], "space-1");
+        assert_ne!(labels[TAB], "tab-1");
+        assert_eq!(labels[SPACE_NAME], "shared CI");
+        assert_eq!(labels[TOPIC], "");
+    }
+
+    #[tokio::test]
+    async fn a_session_in_the_space_of_another_topic_stays_there() {
+        let (apart, labelled) = set_apart_from("Docs", Value::Null).await;
+
+        assert_eq!(apart, Ok(true));
+        assert_eq!(labelled.len(), 0, "{labelled:?}");
+    }
+
+    #[tokio::test]
+    async fn a_session_the_herdr_app_arranges_only_loses_the_label_of_its_topic() {
+        let (apart, labelled) = set_apart_from("SBOM", json!({"spaces": []})).await;
+
+        assert_eq!(apart, Ok(false));
+        assert_eq!(labelled[0]["labels"][TOPIC], "");
     }
 
     #[tokio::test]

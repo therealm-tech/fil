@@ -72,7 +72,9 @@ topic and starts with none.
 | `topic_resume` | gives the note, and reopens the sessions that parking closed |
 | `session_list` | lists the open sessions, those without a topic included |
 | `session_assign` | puts a session, the calling one by default, in an existing topic, and moves it there on screen |
+| `session_unassign` | takes an open session, the calling one by default, out of its topic, and away from it on screen |
 | `pr_attach` | says which session takes care of a pull request, the calling one by default |
+| `pr_detach` | takes a pull request out of its topic, and away from its session |
 | `session_start` | opens a session in any directory, and gives it a brief |
 | `session_resume` | reopens one closed session |
 | `session_close` | closes one session of a topic, the calling one by default |
@@ -90,6 +92,9 @@ all of them, such as a git worktree.
 The server looks everything up in the scope of the calling session. A topic or a session of another
 one is refused as if it did not exist, and a pull request or a directory of another one is refused
 too. The agent has nothing to choose, so it cannot mix two scopes up.
+
+A session taken out of its topic gets the scope of its directory back. When that is another one, no
+session of the topic's scope sees it any more, and the answer says so.
 
 ## Updating a topic
 
@@ -148,6 +153,12 @@ Claude Code runs the hook as soon as a command moves to the background, before i
 and no hook once it is over. So the hook stores the file the command writes to, and every server reads
 those files every ten seconds. A file is left once it is gone, or an hour after its last line.
 
+A session taken out of its topic leaves with the pull requests that follow it, and brings them into
+its next one. Those that belong to the topic alone stay. A pull request detached from its topic also
+leaves the session that opened it: that link alone would put it back in the topic. fil remembers that
+it was detached, since its URL can show up again in what a command writes. Only `pr_attach` brings it
+back.
+
 The server of each session shows two things to the user: the open pull requests of the session, and a
 summary of its topic. It looks for new ones every ten seconds, and reads their state every minute.
 It also names a session that has no name.
@@ -179,6 +190,12 @@ be read has an unknown state: the topic is shown all the same.
 - **Assigning a session moves its pane.** herdr moves a pane between workspaces without restarting
   what runs in it, so a session joins its topic in the middle of a turn. The focus follows only when
   the user is looking at that session. The assignment stands even when the move fails.
+- **A session taken out of its topic gets a place of its own.** It is where `session_start` opens one
+  without a topic. A session the user had already moved away from its topic stays where it is. As for
+  an assignment, the session is out of the topic even when the move fails.
+- **Only an open session leaves its topic for none.** The database would forget a closed one, and
+  nothing could reopen it, so the call is refused. The calling session is open by definition, even
+  where the backend does not see it. Without a backend nothing tells, so the call goes through.
 - **A workspace is named after its topic alone.** Showing the scope would repeat it on every line,
   when two topics of the same name are rare. The scope is a side bar token that no row shows. herdr
   forgets it when it restarts, and the first session of the topic to look for its workspace puts it

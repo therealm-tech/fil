@@ -199,6 +199,8 @@ takes [herdr](#herdr) or [herdr-core](#herdr-core).
 
 - "Create a topic for the SBOM rollout, and put this session in it."
 - "Group my open sessions on the SBOM rollout in that topic."
+- "Take this session out of its topic."
+- "That pull request has nothing to do with this topic, remove it."
 - "Which topics do I have?"
 - "Open a session in `~/src/api` to discuss its SBOM."
 - "Where are the pull requests of this topic?"
