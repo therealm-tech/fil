@@ -256,6 +256,15 @@ fn label(text: &str) -> &str {
     text.trim_start_matches(['-', ' '])
 }
 
+/// The focus of the user follows a session they are looking at.
+fn focus(agent: &Agent) -> &'static str {
+    if agent.focused {
+        "--focus"
+    } else {
+        "--no-focus"
+    }
+}
+
 pub struct Herdr<C> {
     cli: C,
     pane: Option<String>,
@@ -600,11 +609,7 @@ impl<C: Cli> Backend for Herdr<C> {
             return Ok(Placed::NotDisplayed);
         };
         let title = label(&title);
-        let focus = if agent.focused {
-            "--focus"
-        } else {
-            "--no-focus"
-        };
+        let focus = focus(agent);
         let workspace = self.workspace_of(&topic, &[&agent.workspace_id]).await?;
         match &workspace {
             Some(id) if *id == agent.workspace_id => {
@@ -662,6 +667,34 @@ impl<C: Cli> Backend for Herdr<C> {
             .await
             .map_err(translate)?;
         Ok(Renamed::Shown)
+    }
+
+    async fn set_apart(&self, session: String, topic: Group, title: String) -> Outcome<bool> {
+        let _grouping = self.grouping.lock().await;
+        let agents = self.agents().await?;
+        let Some(agent) = agents.iter().find(|agent| agent.runs(&session)) else {
+            return Ok(false);
+        };
+        let workspace = self.workspace_of(&topic, &[&agent.workspace_id]).await?;
+        if workspace.as_ref() != Some(&agent.workspace_id) {
+            tracing::debug!(session, "the session is not in the workspace of its topic");
+            return Ok(true);
+        }
+        let title = label(&title);
+        self.run(&[
+            "pane",
+            "move",
+            &agent.pane_id,
+            "--new-workspace",
+            "--label",
+            title,
+            "--tab-label",
+            title,
+            focus(agent),
+        ])
+        .await
+        .map_err(translate)?;
+        Ok(true)
     }
 
     async fn name(&self, session: String, title: Option<String>) -> Outcome<bool> {
@@ -1201,6 +1234,55 @@ mod tests {
 
         assert_eq!(placed, Ok(Placed::NotDisplayed));
         assert_eq!(*calls.lock().unwrap(), ["agent list"]);
+    }
+
+    async fn set_apart_from(name: &str, status: &str) -> (Outcome<bool>, Vec<String>) {
+        let (herdr, calls) = herdr(vec![
+            ("agent list", Ok(agent(status, None, Some(ID)))),
+            ("workspace list", Ok(workspaces(&["Docs", "SBOM"]))),
+        ]);
+        let apart = herdr
+            .set_apart(ID.to_owned(), topic("", name), "shared CI".to_owned())
+            .await;
+        let calls = calls.lock().unwrap()[2..].to_vec();
+        (apart, calls)
+    }
+
+    #[tokio::test]
+    async fn a_session_leaves_the_workspace_of_its_topic_for_one_of_its_own() {
+        let (apart, calls) = set_apart_from("Docs", "idle").await;
+
+        assert_eq!(apart, Ok(true));
+        assert_eq!(
+            calls,
+            ["pane move p1 --new-workspace --label shared CI --tab-label shared CI --no-focus"]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_focus_follows_a_session_set_apart_while_the_user_looks_at_it() {
+        let (_, calls) = set_apart_from("Docs", "working").await;
+
+        assert!(calls[0].ends_with(" --focus"), "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn a_session_the_user_already_moved_away_from_its_topic_stays_there() {
+        let (apart, calls) = set_apart_from("SBOM", "idle").await;
+
+        assert_eq!(apart, Ok(true));
+        assert_eq!(calls.len(), 0, "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn a_session_herdr_does_not_run_is_not_set_apart() {
+        let (herdr, _) = herdr(vec![("agent list", Ok(agent("idle", None, Some("other"))))]);
+
+        let apart = herdr
+            .set_apart(ID.to_owned(), topic("", "Docs"), "shared CI".to_owned())
+            .await;
+
+        assert_eq!(apart, Ok(false));
     }
 
     /// The names and texts a call sets, in order. It clears the others.

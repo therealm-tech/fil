@@ -69,6 +69,7 @@ mod tests {
     use tempfile::NamedTempFile;
 
     use super::*;
+    use crate::pull_request::testing::url;
 
     fn output(text: &str) -> NamedTempFile {
         let file = NamedTempFile::new().unwrap();
@@ -110,6 +111,18 @@ mod tests {
         collect(&store).await.unwrap();
 
         assert_eq!(found(&store).await, ["https://github.com/o/r/pull/4"]);
+    }
+
+    #[sqlx::test]
+    async fn a_detached_pull_request_does_not_come_back_from_the_same_output(pool: SqlitePool) {
+        let file = output("https://github.com/o/r/pull/4\n");
+        let store = following(pool, file.path()).await;
+        collect(&store).await.unwrap();
+        store.detach(&url(4)).await.unwrap();
+
+        collect(&store).await.unwrap();
+
+        assert_eq!(found(&store).await.len(), 0);
     }
 
     #[sqlx::test]

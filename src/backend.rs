@@ -190,6 +190,16 @@ pub trait Backend: Send + Sync {
         sessions: Vec<String>,
     ) -> impl Future<Output = Outcome<Renamed>> + Send;
 
+    /// Moves a session that is with the others of `topic` to a place of its own, without interrupting
+    /// it. The user's focus follows only a session they are looking at. Whether the backend displays
+    /// the session, and decides where.
+    fn set_apart(
+        &self,
+        session: String,
+        topic: Group,
+        title: String,
+    ) -> impl Future<Output = Outcome<bool>> + Send;
+
     /// Names a session after `title`, or else what its agent says it works on, unless the user reads
     /// a name on it already. Whether it has one in the end.
     fn name(
@@ -255,6 +265,15 @@ impl Backend for Detached {
         _sessions: Vec<String>,
     ) -> impl Future<Output = Outcome<Renamed>> + Send {
         ready(Ok(Renamed::NotDisplayed))
+    }
+
+    fn set_apart(
+        &self,
+        _session: String,
+        _topic: Group,
+        _title: String,
+    ) -> impl Future<Output = Outcome<bool>> + Send {
+        ready(Ok(false))
     }
 
     fn name(
