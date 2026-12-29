@@ -72,6 +72,7 @@ topic and starts with none.
 | `pr_attach` | says which session takes care of a pull request, the calling one by default |
 | `session_start` | opens a session in any directory, and gives it a brief |
 | `session_resume` | reopens one closed session |
+| `session_close` | closes one session of a topic, the calling one by default |
 | `session_send` | gives a message to the other sessions of a topic, or to some by id |
 
 A refused call says what to do instead: an unknown topic comes back with the existing ones. The
@@ -93,8 +94,13 @@ Parking checks every session before it touches one. A session on a turn, or wait
 only the user can give, refuses the whole call. fil then saves the note and which sessions are
 open, and closes them.
 
-The calling session often belongs to the topic it parks. Closing it kills its agent, and the server
-with it, so the server answers first and closes the session once the agent's turn is over.
+`session_close` closes one session under the same rule, and leaves the rest of its topic open. The
+session stays listed for `session_resume`, and resuming the topic does not reopen it. One without a
+topic is refused: fil keeps no trace of it, so it could not reopen it.
+
+The calling session often belongs to the topic it parks, or closes itself. Closing it kills its
+agent, and the server with it, so the server answers first and closes the session once the agent's
+turn is over.
 
 Resuming reopens what parking closed, and nothing else: sessions that were already closed stay
 listed, for `session_resume`. Each one reopens with the agent it ran, Claude Code or Pi. A session
@@ -168,7 +174,8 @@ be read has an unknown state: the topic is shown all the same.
   has no reason to. Claude Code gives the hook the session of the user in both cases.
 - **The database keeps the agent of each session.** Once a session is closed, nothing else tells
   whether Claude Code or Pi can reopen it. fil reads it from the backend when the session is assigned,
-  and again when its topic is parked. Without an answer, it takes a session for one of Claude Code.
+  and again before it closes the session. Without an answer, it takes a session for one of Claude
+  Code.
 - **The calling agent says which one it is.** Claude Code and Pi name themselves when they connect to
   the server, so `session_start` opens the same one even when the backend does not see the calling
   session, or its integration is missing.
