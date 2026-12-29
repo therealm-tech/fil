@@ -48,6 +48,9 @@ what was done, what is left, what was being decided. One they get back to goes t
 `topic_resume`: \
 tell the user what the note says, and which sessions need them.
 
+When the user is done with one session of a topic and says so, close it with `session_close`: the \
+rest of the topic stays open. To close this one, call it last: the session closes as your turn ends.
+
 A pull request opened by a session of a topic, or by its sub-agents, joins the topic by itself. \
 `pr_attach` is for the others: call it as soon as this session takes on a pull request it did not \
 open, such as a bot's, and once for each. It needs no topic: never pick or create one for that. Give the user the URL of each one you mention, and what holds it.
@@ -155,6 +158,25 @@ struct StartParams {
 struct SessionParams {
     /// The id of the session, as `topic_show` gives it.
     session: String,
+}
+
+// A misspelt `session` would otherwise close the calling one.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CloseParams {
+    /// The id of the session, as `topic_show` gives it. Leave out for this session.
+    #[serde(default)]
+    session: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct ClosedSession {
+    id: String,
+    title: String,
+    /// The topic that still lists it, and from which `session_resume` reopens it.
+    topic: String,
+    /// Whether it is this session, which closes as soon as this turn ends.
+    closes_this_session: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -386,12 +408,20 @@ enum Refusal {
     NobodyToTell,
     #[error("the session is already open")]
     AlreadyOpen,
+    #[error("the session `{0}` is already closed: `session_resume` reopens it")]
+    AlreadyClosed(String),
+    #[error("fil does not manage where this session is open: ask the user to close it")]
+    OutOfReach,
+    #[error(
+        "the session `{0}` has no topic, so fil could not reopen it: ask the user whether to put it in one with `session_assign` first, or to close it themselves"
+    )]
+    NotReopenable(String),
     #[error(
         "the session `{0}` is open, but may not have received its brief: ask the user to check"
     )]
     BriefNotSent(String),
     #[error(
-        "the agent did not say which session this is, so it can neither be assigned nor send messages"
+        "the agent did not say which session this is, so it can neither be assigned, be closed nor send messages"
     )]
     AnonymousCaller,
     #[error(transparent)]
@@ -583,6 +613,21 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             .await
             .map(Json)
             .map_err(refused)
+    }
+
+    #[tool(
+        description = "Closes one session of a topic, this one by default. The topic still lists it, and `session_resume` reopens it with its conversation. Refused while it is busy.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn session_close(
+        &self,
+        Parameters(params): Parameters<CloseParams>,
+    ) -> Result<Json<ClosedSession>, String> {
+        self.close(&params).await.map(Json).map_err(refused)
     }
 }
 
@@ -838,6 +883,66 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             topic: topic.name,
             closed: others.iter().map(|session| session.title.clone()).collect(),
             closes_this_session: !own.is_empty(),
+        })
+    }
+
+    async fn close(&self, params: &CloseParams) -> Result<ClosedSession, Refusal> {
+        let caller = self.caller.session();
+        let id = params
+            .session
+            .as_deref()
+            .or(caller.as_deref())
+            .ok_or(Refusal::AnonymousCaller)?;
+        let (session, topic) = self.closable(id).await?;
+        let own = self.is_caller(&session);
+        let states = self.known_states(std::slice::from_ref(&session)).await?;
+        match states[id] {
+            SessionState::Closed if own => return Err(Refusal::OutOfReach),
+            SessionState::Closed => return Err(Refusal::AlreadyClosed(session.title)),
+            SessionState::Waiting => {}
+            _ if own => {}
+            _ => return Err(Refusal::Busy(vec![format!("`{}`", session.title)])),
+        }
+
+        // Once a session is closed, nothing tells which agent it ran.
+        let displayed = self.backend.sessions().await?;
+        let session = Session {
+            agent: agent_of(&displayed, id).unwrap_or(session.agent),
+            // Still set when the user reopened a parked session by hand.
+            reopen: false,
+            ..session
+        };
+        self.store.save_session(&session).await?;
+        if own {
+            self.close_after_this_turn(session.id.clone());
+        } else {
+            self.backend.close(session.id.clone()).await?;
+        }
+        tracing::info!(session = %session.id, topic = %topic.name, own, "session closed");
+        Ok(ClosedSession {
+            id: session.id,
+            title: session.title,
+            topic: topic.name,
+            closes_this_session: own,
+        })
+    }
+
+    /// A session fil can reopen, with its topic.
+    async fn closable(&self, id: &str) -> Result<(Session, Topic), Refusal> {
+        if let Some(topic) = self.store.topic_of(id).await? {
+            return Ok((self.own(id).await?, topic));
+        }
+        let open = self.caller.session().as_deref() == Some(id)
+            || self
+                .open_sessions()
+                .await?
+                .sessions
+                .iter()
+                .any(|open| open.id == id);
+        Err(if open {
+            Refusal::NotReopenable(id.to_owned())
+        } else {
+            Refusal::NoSuchSession(id.to_owned())
         })
     }
 
@@ -2469,6 +2574,188 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(Refusal::AlreadyOpen)));
+    }
+
+    fn closing(session: Option<&str>) -> CloseParams {
+        CloseParams {
+            session: session.map(ToOwned::to_owned),
+        }
+    }
+
+    fn closes(backend: &mut MockBackend) -> mpsc::UnboundedReceiver<String> {
+        let (sender, closed) = mpsc::unbounded_channel();
+        backend.expect_close().returning(move |id| {
+            sender.send(id).unwrap();
+            Box::pin(async { Ok(()) })
+        });
+        closed
+    }
+
+    #[sqlx::test]
+    async fn closes_one_session_and_leaves_the_rest_of_its_topic(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let states = [("s1", SessionState::Waiting), ("s2", SessionState::Waiting)];
+        let mut backend = in_states(&states);
+        let mut closed = closes(&mut backend);
+        let server = with_backend(&pool, "s9", backend);
+
+        let result = server.close(&closing(Some("s1"))).await.unwrap();
+
+        assert_eq!(
+            result,
+            ClosedSession {
+                id: "s1".to_owned(),
+                title: "work of s1".to_owned(),
+                topic: "SBOM".to_owned(),
+                closes_this_session: false,
+            }
+        );
+        assert_eq!(closed.try_recv().as_deref(), Ok("s1"));
+        assert!(closed.try_recv().is_err());
+        assert_eq!(server.list().await.unwrap().topics[0].sessions, 2);
+    }
+
+    #[sqlx::test]
+    async fn a_closed_session_reopens_with_the_agent_it_ran(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let mut open = displaying(vec![in_pi("s1")], &[("s1", SessionState::Waiting)]);
+        let _closed = closes(&mut open);
+        with_backend(&pool, "s9", open)
+            .close(&closing(Some("s1")))
+            .await
+            .unwrap();
+        let mut backend = in_states(&[("s1", SessionState::Closed)]);
+        let mut launches = opens(&mut backend, Ok(Opened::Ready));
+
+        with_backend(&pool, "s9", backend)
+            .resume_session("s1")
+            .await
+            .unwrap();
+
+        let launch = launches.recv().await.unwrap();
+        assert_eq!((launch.agent, launch.start), (AgentKind::Pi, Start::Resume));
+    }
+
+    #[sqlx::test]
+    async fn a_parked_session_reopened_by_hand_then_closed_stays_out_of_the_resumed_topic(
+        pool: SqlitePool,
+    ) {
+        parked(&pool).await;
+        let mut backend = in_states(&[("s1", SessionState::Waiting)]);
+        let _closed = closes(&mut backend);
+        let server = with_backend(&pool, "s9", backend);
+
+        server.close(&closing(Some("s1"))).await.unwrap();
+
+        assert!(!server.list().await.unwrap().topics[0].parked);
+    }
+
+    #[sqlx::test]
+    async fn a_busy_session_is_not_closed(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        for busy in [
+            SessionState::Working,
+            SessionState::NeedsUser,
+            SessionState::Unknown,
+        ] {
+            let mut backend = in_states(&[("s1", busy)]);
+            backend.expect_close().never();
+
+            let result = with_backend(&pool, "s9", backend)
+                .close(&closing(Some("s1")))
+                .await;
+
+            assert!(
+                matches!(&result, Err(Refusal::Busy(titles)) if *titles == ["`work of s1`"]),
+                "{busy:?}: {result:?}"
+            );
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_closed_session_is_not_closed_twice(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let backend = in_states(&[("s1", SessionState::Closed)]);
+
+        let result = with_backend(&pool, "s9", backend)
+            .close(&closing(Some("s1")))
+            .await;
+
+        assert!(matches!(result, Err(Refusal::AlreadyClosed(title)) if title == "work of s1"));
+    }
+
+    #[sqlx::test]
+    async fn a_session_closes_itself_once_its_turn_is_over(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let (turn_over, wait) = tokio::sync::oneshot::channel::<()>();
+        let wait = std::sync::Mutex::new(Some(wait));
+        let mut backend = in_states(&[("s1", SessionState::Working)]);
+        backend.expect_settled().returning(move |_| {
+            let wait = wait.lock().unwrap().take().unwrap();
+            Box::pin(async {
+                wait.await.unwrap();
+                Ok(())
+            })
+        });
+        let mut closed = closes(&mut backend);
+
+        let result = with_backend(&pool, "s1", backend)
+            .close(&closing(None))
+            .await
+            .unwrap();
+
+        assert!(result.closes_this_session);
+        assert!(closed.try_recv().is_err());
+        turn_over.send(()).unwrap();
+        assert_eq!(closed.recv().await.as_deref(), Some("s1"));
+    }
+
+    #[sqlx::test]
+    async fn a_calling_session_the_backend_does_not_see_is_left_to_the_user(pool: SqlitePool) {
+        two_sessions(&pool).await;
+        let backend = in_states(&[("s1", SessionState::Closed)]);
+
+        let result = with_backend(&pool, "s1", backend)
+            .close(&closing(None))
+            .await;
+
+        assert!(matches!(result, Err(Refusal::OutOfReach)));
+    }
+
+    #[sqlx::test]
+    async fn an_open_session_without_a_topic_is_not_closed(pool: SqlitePool) {
+        let backend = displaying(vec![in_pi("s1")], &[("s1", SessionState::Waiting)]);
+
+        let result = with_backend(&pool, "s9", backend)
+            .close(&closing(Some("s1")))
+            .await;
+
+        assert!(matches!(result, Err(Refusal::NotReopenable(id)) if id == "s1"));
+    }
+
+    #[sqlx::test]
+    async fn a_calling_session_without_a_topic_does_not_close_itself(pool: SqlitePool) {
+        let result = server(&pool, "s1").close(&closing(None)).await;
+
+        assert!(matches!(result, Err(Refusal::NotReopenable(id)) if id == "s1"));
+    }
+
+    #[sqlx::test]
+    async fn an_unknown_session_is_not_closed(pool: SqlitePool) {
+        let result = with_backend(&pool, "s9", in_states(&[]))
+            .close(&closing(Some("s1")))
+            .await;
+
+        assert!(matches!(result, Err(Refusal::NoSuchSession(_))));
+    }
+
+    #[sqlx::test]
+    async fn a_session_of_another_scope_is_not_closed(pool: SqlitePool) {
+        let home = beside_a_session_of_another_scope(&pool).await;
+
+        let result = home.close(&closing(Some("s1"))).await;
+
+        assert!(matches!(result, Err(Refusal::NoSuchSession(_))));
     }
 
     #[sqlx::test]

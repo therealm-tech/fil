@@ -196,6 +196,7 @@ takes [herdr](#herdr) or [herdr-core](#herdr-core).
 - "Where are the pull requests of this topic?"
 - "Tell the other sessions of this topic that the API changed."
 - "Ask the API session which format it returns."
+- "Close the API session, it is done."
 - "Park this topic."
 - "Back to the SBOM rollout: where was I?"
 
