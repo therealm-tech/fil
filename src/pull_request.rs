@@ -82,6 +82,15 @@ impl PullRequestUrl {
     }
 }
 
+/// The pull requests a command opened, in what it printed. `gh` and `glab` give the URL alone on its
+/// line: one inside a sentence is only mentioned.
+pub fn alone_on_a_line(output: &str) -> Vec<PullRequestUrl> {
+    output
+        .lines()
+        .filter_map(|line| PullRequestUrl::parse(line).ok())
+        .collect()
+}
+
 impl fmt::Display for PullRequestUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)

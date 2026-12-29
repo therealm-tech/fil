@@ -60,6 +60,14 @@ pub struct Opened {
     pub session_id: Option<String>,
 }
 
+/// Where a command that went on in the background writes.
+#[derive(Debug, PartialEq, Eq, FromRow)]
+pub struct BackgroundOutput {
+    pub path: String,
+    /// The session that ran the command.
+    pub session_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct Session {
     pub id: String,
@@ -243,6 +251,35 @@ impl Store {
         sqlx::query(include_str!("../queries/pull_requests/record.sql"))
             .bind(url.as_str())
             .bind(session)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn follow_background_output(
+        &self,
+        path: &str,
+        session: &str,
+    ) -> Result<(), StoreError> {
+        sqlx::query("INSERT OR IGNORE INTO background_outputs (path, session_id) VALUES (?, ?)")
+            .bind(path)
+            .bind(session)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn background_outputs(&self) -> Result<Vec<BackgroundOutput>, StoreError> {
+        Ok(
+            sqlx::query_as("SELECT path, session_id FROM background_outputs")
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn forget_background_output(&self, path: &str) -> Result<(), StoreError> {
+        sqlx::query("DELETE FROM background_outputs WHERE path = ?")
+            .bind(path)
             .execute(&self.pool)
             .await?;
         Ok(())
