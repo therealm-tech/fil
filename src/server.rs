@@ -523,7 +523,7 @@ enum Refusal {
     )]
     Finished(String),
     #[error(
-        "a finished topic is already called `{0}`: ask the user whether to bring it back with `topic_resume`, or to give the new one another name"
+        "a finished topic is already called `{0}`: ask the user whether to bring it back with `topic_resume`, or to pick another name"
     )]
     FinishedName(String),
     #[error(
@@ -1026,19 +1026,27 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     async fn create(&self, params: &CreateParams) -> Result<TopicView, Refusal> {
         let name = TopicName::parse(&params.name)?;
         let scope = self.scope().await?;
-        let created = self
+        if let Err(error) = self
             .store
             .create_topic(&scope, &name, params.goal.trim())
-            .await;
-        if matches!(created, Err(StoreError::TopicExists(_)))
-            && let Some(topic) = self.store.topic(&scope, &name).await?
-            && topic.finished
+            .await
         {
-            return Err(Refusal::FinishedName(topic.name));
+            return Err(self.not_saved(error, &scope).await?);
         }
-        created?;
         tracing::info!(topic = %name, "topic created");
         self.view(self.find(&name).await?).await
+    }
+
+    /// Why a topic was not saved. The agent does not see a finished topic in the list, so it has to
+    /// learn that one holds the name.
+    async fn not_saved(&self, error: StoreError, scope: &str) -> Result<Refusal, StoreError> {
+        if let StoreError::TopicExists(name) = &error
+            && let Some(topic) = self.store.topic(scope, name).await?
+            && topic.finished
+        {
+            return Ok(Refusal::FinishedName(topic.name));
+        }
+        Ok(error.into())
     }
 
     async fn list(&self, finished: bool) -> Result<TopicList, Refusal> {
@@ -1072,7 +1080,9 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         let topic = self.named_or_current(params.topic.as_deref()).await?;
         let changes = changes(&topic, params)?;
         let sessions = self.store.sessions(&topic).await?;
-        self.store.update_topic(&topic, &changes).await?;
+        if let Err(error) = self.store.update_topic(&topic, &changes).await {
+            return Err(self.not_saved(error, &topic.scope).await?);
+        }
         tracing::info!(topic = %topic.name, name = ?changes.name, "topic updated");
         let display = match &changes.name {
             Some(name) => {
@@ -3566,8 +3576,24 @@ mod tests {
         assert_eq!(
             result.unwrap_err().to_string(),
             "a finished topic is already called `SBOM`: ask the user whether to bring it back with \
-             `topic_resume`, or to give the new one another name"
+             `topic_resume`, or to pick another name"
         );
+    }
+
+    #[sqlx::test]
+    async fn no_topic_takes_the_name_of_a_finished_one(pool: SqlitePool) {
+        finished(&pool).await;
+        topic(&pool, "Docs").await;
+        let params = UpdateParams {
+            topic: Some("Docs".to_owned()),
+            ..renamed_to("sbom")
+        };
+
+        let result = with_backend(&pool, "s9", MockBackend::new())
+            .update(&params)
+            .await;
+
+        assert!(matches!(result, Err(Refusal::FinishedName(name)) if name == "SBOM"));
     }
 
     #[sqlx::test]
