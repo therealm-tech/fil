@@ -67,6 +67,7 @@ topic and starts with none.
 | `topic_create` | creates a topic from a name and a goal |
 | `topic_list` | lists the topics, and the one of the calling session |
 | `topic_show` | gives a topic's sessions and pull requests; the calling session's topic by default |
+| `topic_update` | changes the name, the goal or the note of a topic, the calling session's by default, and closes nothing |
 | `topic_park` | keeps a note on a topic and closes its open sessions |
 | `topic_resume` | gives the note, and reopens the sessions that parking closed |
 | `session_list` | lists the open sessions, those without a topic included |
@@ -89,6 +90,15 @@ all of them, such as a git worktree.
 The server looks everything up in the scope of the calling session. A topic or a session of another
 one is refused as if it did not exist, and a pull request or a directory of another one is refused
 too. The agent has nothing to choose, so it cannot mix two scopes up.
+
+## Updating a topic
+
+Work drifts from what a topic was created for, and a machine can stop before the topic is parked. So
+its name, goal and note can change at any time, its sessions still at work.
+
+The display carries the name of the topic, so a new name goes to the database first, then to the
+display, and stands even when the display does not follow: the answer says so. The other servers of the
+topic read its name from the database each time they need it, so none puts the former one back.
 
 ## Parking and resuming
 
@@ -173,6 +183,11 @@ be read has an unknown state: the topic is shown all the same.
   when two topics of the same name are rare. The scope is a side bar token that no row shows. herdr
   forgets it when it restarts, and the first session of the topic to look for its workspace puts it
   back, starting with the workspace it is in.
+- **Renaming a topic renames the place its sessions are in, and moves none.** With herdr, fil renames
+  the workspace that has the former name, the one where sessions of the topic are when several have
+  it. With herdr-core, it changes `fil.topic` on the terminals of the topic, and the name of the space
+  on every terminal in it: Ovis takes that name from any of them, those the user opened beside a
+  session included. A name the user gave stays.
 - **fil names a tab only while it has a number.** A session the user opens or resumes by hand gets
   the number herdr gives. It takes the title it has in its topic, or else what the agent says it
   works on. A name the user gave stays.
@@ -233,6 +248,9 @@ be read has an unknown state: the topic is shown all the same.
   configured again.
 - After herdr restarts, two topics of the same name in different scopes can swap workspaces, when a
   session is opened in one of them before any session of the other is back.
+- herdr knows the workspace of a topic by its name alone. Once the user has named it otherwise, the
+  next session of the topic opens in another one, and so it can when another workspace already has the
+  name of a topic without a scope.
 - Scopes keep work apart, they do not protect it: every topic is in one database, which any program
   of the user can read.
 - The hook sees `gh pr create` and `glab mr create`, when their URL is printed alone on its line. A

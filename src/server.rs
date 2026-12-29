@@ -17,15 +17,15 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use crate::backend::{
-    AgentKind, Backend, BackendError, Launch, OpenSession, Opened, Placed, SessionState, Start,
-    Told,
+    AgentKind, Backend, BackendError, Launch, OpenSession, Opened, Placed, Renamed, SessionState,
+    Start, Told,
 };
 use crate::caller::Caller;
 use crate::forge::{Checks, Forge, PullRequestState, Review};
 use crate::glance::Watch;
 use crate::pull_request::{InvalidUrl, PullRequestUrl};
 use crate::scope::Scopes;
-use crate::store::{Session, Store, StoreError, Topic};
+use crate::store::{Changes, Session, Store, StoreError, Topic};
 use crate::topic::{InvalidName, TopicName};
 
 /// How often to look whether the user is done writing in a session that has a message to get.
@@ -46,7 +46,8 @@ Read topics freely. Do anything else only when the user asks for it. A session o
 A topic the user puts away goes through `topic_park`, and its note is yours to write from what you know: \
 what was done, what is left, what was being decided. One they get back to goes through \
 `topic_resume`: \
-tell the user what the note says, and which sessions need them.
+tell the user what the note says, and which sessions need them. When they ask you to rename a topic, \
+or to write down where it stands while they go on, that is `topic_update`.
 
 When the user is done with one session of a topic and says so, close it with `session_close`: the \
 rest of the topic stays open. To close this one, call it last: the session closes as your turn ends.
@@ -83,6 +84,24 @@ struct ShowParams {
     /// The topic to show. Leave out for the topic of this session.
     #[serde(default)]
     topic: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UpdateParams {
+    /// The topic to change, by the name it has now. Leave out for the topic of this session.
+    #[serde(default)]
+    topic: Option<String>,
+    /// Its new name.
+    #[serde(default)]
+    name: Option<String>,
+    /// What it is now meant to achieve, in one or two sentences.
+    #[serde(default)]
+    goal: Option<String>,
+    /// Where the work stands: done, left to do, undecided. It replaces the note the topic has, so
+    /// repeat what still holds.
+    #[serde(default)]
+    note: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -222,6 +241,26 @@ enum Display {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct Updated {
+    name: String,
+    goal: String,
+    note: Option<String>,
+    /// What the user now sees of a new name, absent without one. The topic has it either way.
+    display: Option<NameDisplay>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum NameDisplay {
+    /// The new name.
+    Renamed,
+    /// Nothing that had the former name: no session is open, or the user named it otherwise.
+    NotDisplayed,
+    /// The former name, because it could not be changed: tell the user.
+    NotRenamed,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 struct Parked {
     topic: String,
     /// The titles of the sessions that were closed.
@@ -321,7 +360,7 @@ struct TopicList {
 struct TopicEntry {
     name: String,
     goal: String,
-    /// Where the work stood when the topic was last parked.
+    /// Where the work stood when the note was last written.
     note: Option<String>,
     /// How many sessions the topic has.
     sessions: i64,
@@ -335,7 +374,7 @@ struct TopicEntry {
 struct TopicView {
     name: String,
     goal: String,
-    /// Where the work stood when the topic was last parked.
+    /// Where the work stood when the note was last written.
     note: Option<String>,
     sessions: Vec<SessionView>,
     /// The oldest first.
@@ -392,6 +431,12 @@ enum Refusal {
     NothingToDo,
     #[error("a topic is parked with a `note` saying where the work stands")]
     NoNote,
+    #[error("a `{0}` cannot be blank: leave it out to keep the one the topic has")]
+    Blank(&'static str),
+    #[error(
+        "nothing would change in the topic `{0}`: give a `name`, a `goal` or a `note` other than the one it has"
+    )]
+    NothingToUpdate(String),
     #[error("`{0}` is not an existing directory, given by its absolute path")]
     NoSuchDirectory(String),
     #[error("nothing was closed: {} still busy. Tell the user, who decides", .0.join(", "))]
@@ -501,6 +546,21 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             .await
             .map(Json)
             .map_err(refused)
+    }
+
+    #[tool(
+        description = "Changes the name, the goal or the note of a topic, when the user asks for it. What is left out stays, and no session is closed or interrupted.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn topic_update(
+        &self,
+        Parameters(params): Parameters<UpdateParams>,
+    ) -> Result<Json<Updated>, String> {
+        self.update(&params).await.map(Json).map_err(refused)
     }
 
     #[tool(
@@ -694,6 +754,25 @@ fn same(one: &str, other: &str) -> bool {
     one.eq_ignore_ascii_case(other)
 }
 
+/// What `params` change in `topic`, leaving out what it has already.
+fn changes(topic: &Topic, params: &UpdateParams) -> Result<Changes, Refusal> {
+    let text = |field, new: &Option<String>, old: Option<&str>| match new.as_deref().map(str::trim)
+    {
+        Some("") => Err(Refusal::Blank(field)),
+        new => Ok(new.filter(|new| Some(*new) != old).map(ToOwned::to_owned)),
+    };
+    let name = params.name.as_deref().map(TopicName::parse).transpose()?;
+    let changes = Changes {
+        name: name.filter(|name| name.as_str() != topic.name),
+        goal: text("goal", &params.goal, Some(&topic.goal))?,
+        note: text("note", &params.note, topic.note.as_deref())?,
+    };
+    if changes == Changes::default() {
+        return Err(Refusal::NothingToUpdate(topic.name.clone()));
+    }
+    Ok(changes)
+}
+
 fn agent_of(displayed: &[OpenSession], id: &str) -> Option<AgentKind> {
     let session = displayed.iter().find(|session| session.id == id)?;
     Some(session.agent)
@@ -791,6 +870,40 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
     async fn show(&self, name: Option<&str>) -> Result<TopicView, Refusal> {
         let topic = self.named_or_current(name).await?;
         self.view(topic).await
+    }
+
+    async fn update(&self, params: &UpdateParams) -> Result<Updated, Refusal> {
+        let topic = self.named_or_current(params.topic.as_deref()).await?;
+        let changes = changes(&topic, params)?;
+        let sessions = self.store.sessions(&topic).await?;
+        self.store.update_topic(&topic, &changes).await?;
+        tracing::info!(topic = %topic.name, name = ?changes.name, "topic updated");
+        let display = match &changes.name {
+            Some(name) => {
+                let sessions = sessions.into_iter().map(|session| session.id).collect();
+                let renamed = self
+                    .backend
+                    .rename(topic.group(), name.to_string(), sessions)
+                    .await;
+                Some(match renamed {
+                    Ok(Renamed::Shown) => NameDisplay::Renamed,
+                    Ok(Renamed::NotDisplayed) => NameDisplay::NotDisplayed,
+                    Err(error) => {
+                        tracing::warn!(%error, "the topic is displayed under its former name");
+                        NameDisplay::NotRenamed
+                    }
+                })
+            }
+            None => None,
+        };
+        // Not the whole topic: its sessions cannot be read when the display does not answer, and the
+        // call would fail once the change is made.
+        Ok(Updated {
+            name: changes.name.map_or(topic.name, |name| name.to_string()),
+            goal: changes.goal.unwrap_or(topic.goal),
+            note: changes.note.or(topic.note),
+            display,
+        })
     }
 
     async fn attach(&self, params: &AttachParams) -> Result<Attached, Refusal> {
@@ -2192,6 +2305,150 @@ mod tests {
 
         assert_eq!(assigned.display, Display::NotMoved);
         assert_eq!(assigned.topic.sessions.len(), 1);
+    }
+
+    fn renamed_to(name: &str) -> UpdateParams {
+        UpdateParams {
+            name: Some(name.to_owned()),
+            ..UpdateParams::default()
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_new_note_leaves_the_rest_of_the_topic_of_this_session(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        assigned(&pool, "s1", "SBOM").await;
+        let params = UpdateParams {
+            note: Some(" half done ".to_owned()),
+            ..UpdateParams::default()
+        };
+
+        // Any call to the display would fail the test.
+        let updated = with_backend(&pool, "s1", MockBackend::new())
+            .update(&params)
+            .await
+            .unwrap();
+
+        let expected = Updated {
+            name: "SBOM".to_owned(),
+            goal: "goal of SBOM".to_owned(),
+            note: Some("half done".to_owned()),
+            display: None,
+        };
+        assert_eq!(updated, expected);
+        let stored = server(&pool, "s1").show(None).await.unwrap();
+        assert_eq!(
+            (stored.name, stored.goal, stored.note),
+            (expected.name, expected.goal, expected.note)
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_renamed_topic_keeps_its_sessions_and_is_renamed_on_display(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        assigned(&pool, "s1", "SBOM").await;
+        let mut backend = MockBackend::new();
+        backend
+            .expect_rename()
+            .withf(|topic, name, sessions| {
+                topic.name == "SBOM" && name == "Supply chain" && *sessions == ["s1"]
+            })
+            .times(1)
+            .returning(|_, _, _| Box::pin(async { Ok(Renamed::Shown) }));
+
+        let updated = with_backend(&pool, "s2", backend)
+            .update(&UpdateParams {
+                topic: Some("sbom".to_owned()),
+                ..renamed_to("Supply chain")
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(updated.display, Some(NameDisplay::Renamed));
+        let view = server(&pool, "s1").show(None).await.unwrap();
+        assert_eq!(
+            (view.name.as_str(), view.sessions.len()),
+            ("Supply chain", 1)
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_topic_is_renamed_even_when_the_display_does_not_answer(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        assigned(&pool, "s1", "SBOM").await;
+        let mut backend = MockBackend::new();
+        backend
+            .expect_rename()
+            .returning(|_, _, _| Box::pin(async { Err(BackendError::Unavailable) }));
+
+        let updated = with_backend(&pool, "s1", backend)
+            .update(&renamed_to("Supply chain"))
+            .await
+            .unwrap();
+
+        assert_eq!(updated.display, Some(NameDisplay::NotRenamed));
+        let stored = server(&pool, "s1").show(None).await.unwrap();
+        assert_eq!(stored.name, "Supply chain");
+    }
+
+    #[sqlx::test]
+    async fn the_case_of_a_name_can_change_alone(pool: SqlitePool) {
+        topic(&pool, "sbom").await;
+        assigned(&pool, "s1", "sbom").await;
+
+        let updated = server(&pool, "s1").update(&renamed_to("SBOM")).await;
+
+        assert_eq!(updated.unwrap().name, "SBOM");
+    }
+
+    #[sqlx::test]
+    async fn refuses_the_name_of_another_topic_whatever_its_case(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        topic(&pool, "Docs").await;
+        assigned(&pool, "s1", "SBOM").await;
+
+        // The display must not take a name the topic did not get.
+        let result = with_backend(&pool, "s1", MockBackend::new())
+            .update(&renamed_to("docs"))
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(Refusal::Store(StoreError::TopicExists(_)))
+        ));
+    }
+
+    #[sqlx::test]
+    async fn refuses_an_update_that_changes_nothing(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        assigned(&pool, "s1", "SBOM").await;
+        let same = UpdateParams {
+            goal: Some("goal of SBOM".to_owned()),
+            ..renamed_to(" SBOM ")
+        };
+
+        for params in [UpdateParams::default(), same] {
+            let result = server(&pool, "s1").update(&params).await;
+
+            assert!(
+                matches!(result, Err(Refusal::NothingToUpdate(_))),
+                "{params:?}"
+            );
+        }
+    }
+
+    #[sqlx::test]
+    async fn refuses_to_blank_a_note(pool: SqlitePool) {
+        topic(&pool, "SBOM").await;
+        assigned(&pool, "s1", "SBOM").await;
+        let params = UpdateParams {
+            note: Some(" ".to_owned()),
+            ..renamed_to("Supply chain")
+        };
+
+        let result = server(&pool, "s1").update(&params).await;
+
+        assert!(matches!(result, Err(Refusal::Blank("note"))));
     }
 
     #[sqlx::test]

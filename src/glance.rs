@@ -254,7 +254,7 @@ mod tests {
     use crate::backend::{Detached, MockBackend};
     use crate::forge::MockForge;
     use crate::pull_request::testing::url;
-    use crate::store::Session;
+    use crate::store::{Changes, Session};
     use crate::topic::TopicName;
 
     fn opened(checks: Option<Checks>) -> PullRequest {
@@ -457,6 +457,41 @@ mod tests {
             )),
         };
         assert_eq!(glances.recv().await, Some(expected));
+    }
+
+    #[sqlx::test]
+    async fn a_running_server_takes_the_new_name_of_its_topic(pool: SqlitePool) {
+        let store = Store::from(pool);
+        let name = TopicName::parse("SBOM").unwrap();
+        store.create_topic("", &name, "").await.unwrap();
+        let topic = store.topic("", &name).await.unwrap().unwrap();
+        let session = Session {
+            id: "s1".to_owned(),
+            topic_id: topic.id,
+            agent: AgentKind::ClaudeCode,
+            title: "shared CI".to_owned(),
+            directory: "/".to_owned(),
+            model: None,
+            reopen: false,
+        };
+        store.save_session(&session).await.unwrap();
+        let watch = Watch {
+            store: store.clone(),
+            backend: Arc::new(Detached),
+            forge: Arc::new(MockForge::new()),
+            caller: caller("s1"),
+        };
+        let before = watch.shown("s1").await.unwrap();
+        let changes = Changes {
+            name: Some(TopicName::parse("Supply chain").unwrap()),
+            ..Changes::default()
+        };
+        store.update_topic(&topic, &changes).await.unwrap();
+
+        let after = watch.shown("s1").await.unwrap();
+
+        assert_ne!(after, before);
+        assert_eq!(after.topic.unwrap().0.name, "Supply chain");
     }
 
     #[sqlx::test]

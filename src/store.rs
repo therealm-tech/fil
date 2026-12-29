@@ -42,6 +42,14 @@ impl Topic {
     }
 }
 
+/// What to change in a topic. What is left out stays.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub name: Option<TopicName>,
+    pub goal: Option<String>,
+    pub note: Option<String>,
+}
+
 #[derive(Debug, PartialEq, Eq, FromRow)]
 pub struct TopicSummary {
     pub name: String,
@@ -131,6 +139,26 @@ impl Store {
                 Some(e) if e.is_unique_violation() => StoreError::TopicExists(name.clone()),
                 _ => error.into(),
             })?;
+        Ok(())
+    }
+
+    pub async fn update_topic(&self, topic: &Topic, changes: &Changes) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE topics SET name = coalesce(?, name), goal = coalesce(?, goal), \
+             note = coalesce(?, note) WHERE id = ?",
+        )
+        .bind(changes.name.as_ref().map(TopicName::as_str))
+        .bind(&changes.goal)
+        .bind(&changes.note)
+        .bind(topic.id)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| match (error.as_database_error(), &changes.name) {
+            (Some(e), Some(name)) if e.is_unique_violation() => {
+                StoreError::TopicExists(name.clone())
+            }
+            _ => error.into(),
+        })?;
         Ok(())
     }
 

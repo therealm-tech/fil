@@ -13,7 +13,7 @@ use super::input::{self, Input, STASH, STASH_POLL, STASH_POLLS};
 use super::title::{self, says_something};
 use super::{
     AgentKind, Backend, BackendError, Glance, Group, Health, Launch, OpenSession, Opened, Outcome,
-    Placed, SessionState, Start, Told,
+    Placed, Renamed, SessionState, Start, Told,
 };
 
 const START_TIMEOUT_MS: &str = "60000";
@@ -315,8 +315,8 @@ impl<C: Cli> Herdr<C> {
     }
 
     /// The workspace of a topic. One that says no scope goes to the first topic of its name that
-    /// looks for it, and `near`, where a session of the topic is, comes before the others.
-    async fn workspace_of(&self, topic: &Group, near: Option<&str>) -> Outcome<Option<String>> {
+    /// looks for it, and those `near`, where sessions of the topic are, come before the others.
+    async fn workspace_of(&self, topic: &Group, near: &[&str]) -> Outcome<Option<String>> {
         let listed = self.run(&["workspace", "list"]).await.map_err(translate)?;
         let named: Vec<_> = read::<Workspaces>(listed)?
             .workspaces
@@ -325,7 +325,7 @@ impl<C: Cli> Herdr<C> {
             .collect();
         let of_scope = |scope: Option<&str>| {
             let mut found: Vec<_> = named.iter().filter(|w| w.scope() == scope).collect();
-            found.sort_by_key(|workspace| Some(workspace.id.as_str()) != near);
+            found.sort_by_key(|workspace| !near.contains(&workspace.id.as_str()));
             found.first().map(|workspace| workspace.id.clone())
         };
         if topic.scope.is_empty() {
@@ -424,7 +424,7 @@ impl<C: Cli> Herdr<C> {
             .map_or(title, |topic| label(&topic.name));
         let _grouping = self.grouping.lock().await;
         let workspace = match &launch.topic {
-            Some(topic) => self.workspace_of(topic, None).await?,
+            Some(topic) => self.workspace_of(topic, &[]).await?,
             None => None,
         };
         let directory = launch.directory.as_str();
@@ -605,7 +605,7 @@ impl<C: Cli> Backend for Herdr<C> {
         } else {
             "--no-focus"
         };
-        let workspace = self.workspace_of(&topic, Some(&agent.workspace_id)).await?;
+        let workspace = self.workspace_of(&topic, &[&agent.workspace_id]).await?;
         match &workspace {
             Some(id) if *id == agent.workspace_id => {
                 self.run(&["tab", "rename", &agent.tab_id, title]).await
@@ -642,9 +642,26 @@ impl<C: Cli> Backend for Herdr<C> {
         .map_err(translate)?;
         if workspace.is_none() && !topic.scope.is_empty() {
             // The new workspace has no mark, so looking it up puts one.
-            self.workspace_of(&topic, None).await?;
+            self.workspace_of(&topic, &[]).await?;
         }
         Ok(Placed::WithTopic)
+    }
+
+    async fn rename(&self, topic: Group, name: String, sessions: Vec<String>) -> Outcome<Renamed> {
+        let _grouping = self.grouping.lock().await;
+        let agents = self.agents().await?;
+        let near: Vec<_> = agents
+            .iter()
+            .filter(|agent| sessions.iter().any(|session| agent.runs(session)))
+            .map(|agent| agent.workspace_id.as_str())
+            .collect();
+        let Some(workspace) = self.workspace_of(&topic, &near).await? else {
+            return Ok(Renamed::NotDisplayed);
+        };
+        self.run(&["workspace", "rename", &workspace, label(&name)])
+            .await
+            .map_err(translate)?;
+        Ok(Renamed::Shown)
     }
 
     async fn name(&self, session: String, title: Option<String>) -> Outcome<bool> {
@@ -727,7 +744,7 @@ impl<C: Cli> Backend for Herdr<C> {
         }
         self.report("pane", &agent.pane_id, &tokens).await?;
         if let Some((topic, summary)) = &glance.topic
-            && let Some(workspace) = self.workspace_of(topic, Some(&agent.workspace_id)).await?
+            && let Some(workspace) = self.workspace_of(topic, &[&agent.workspace_id]).await?
         {
             let open = summary.map(|summary| match summary.open {
                 1 => "1 PR".to_owned(),
@@ -1398,7 +1415,7 @@ mod tests {
         for (listed, expected) in cases {
             let (herdr, calls) = herdr(vec![("workspace list", Ok(marked(&listed)))]);
 
-            let found = herdr.workspace_of(&topic("work", "SBOM"), None).await;
+            let found = herdr.workspace_of(&topic("work", "SBOM"), &[]).await;
 
             assert_eq!(found, Ok(expected.map(ToOwned::to_owned)), "{listed:?}");
             assert_eq!(calls.lock().unwrap().len(), 1, "{listed:?}");
@@ -1410,7 +1427,7 @@ mod tests {
         let listed = marked(&[("w1", "SBOM", Some("work"))]);
         let (herdr, _) = herdr(vec![("workspace list", Ok(listed))]);
 
-        let found = herdr.workspace_of(&topic("", "SBOM"), Some("w1")).await;
+        let found = herdr.workspace_of(&topic("", "SBOM"), &["w1"]).await;
 
         assert_eq!(found, Ok(None));
     }
@@ -1420,7 +1437,7 @@ mod tests {
         let listed = marked(&[("w1", "SBOM", None), ("w2", "SBOM", None)]);
         let (herdr, calls) = herdr(vec![("workspace list", Ok(listed))]);
 
-        let found = herdr.workspace_of(&topic("work", "SBOM"), Some("w2")).await;
+        let found = herdr.workspace_of(&topic("work", "SBOM"), &["w2"]).await;
 
         assert_eq!(found, Ok(Some("w2".to_owned())));
         assert_eq!(
@@ -1453,6 +1470,40 @@ mod tests {
             calls[3],
             "workspace report-metadata w9 --source fil --token fil_scope=work"
         );
+    }
+
+    async fn renamed(listed: Value) -> (Outcome<Renamed>, Vec<String>) {
+        let (herdr, calls) = herdr(vec![
+            ("agent list", Ok(agent("working", None, Some(ID)))),
+            ("workspace list", Ok(listed)),
+        ]);
+        let renamed = herdr
+            .rename(
+                topic("", "SBOM"),
+                "Supply chain".to_owned(),
+                vec![ID.to_owned()],
+            )
+            .await;
+        let calls = calls.lock().unwrap()[2..].to_vec();
+        (renamed, calls)
+    }
+
+    #[tokio::test]
+    async fn the_workspace_where_the_sessions_of_a_topic_are_follows_its_name() {
+        let listed = marked(&[("w1", "SBOM", None), ("w-Docs", "SBOM", None)]);
+
+        let (renamed, calls) = renamed(listed).await;
+
+        assert_eq!(renamed, Ok(Renamed::Shown));
+        assert_eq!(calls, ["workspace rename w-Docs Supply chain"]);
+    }
+
+    #[tokio::test]
+    async fn a_workspace_the_user_named_keeps_its_name() {
+        let (renamed, calls) = renamed(marked(&[("w-Docs", "mine", None)])).await;
+
+        assert_eq!(renamed, Ok(Renamed::NotDisplayed));
+        assert_eq!(calls, [""; 0]);
     }
 
     #[tokio::test]
