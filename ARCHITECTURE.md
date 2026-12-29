@@ -79,6 +79,7 @@ topic and starts with none.
 | `session_start` | opens a session in any directory, and gives it a brief |
 | `session_resume` | reopens one closed session |
 | `session_close` | closes one session of a topic, the calling one by default |
+| `session_done` | keeps what came out of the calling session, tells the session that opened it, and closes it when it was opened to close by itself |
 | `session_send` | gives a message to the other sessions of a topic, or to some by id |
 
 A refused call says what to do instead: an unknown topic comes back with the existing ones. The
@@ -141,6 +142,25 @@ create it again and resume the session.
 A session can stop on a question before it starts, typically whether to trust its directory. fil
 never answers: it reports that the user is needed, and a new session gets its brief afterwards.
 
+## Sessions that are done
+
+A session opened with `session_start` does not know that another one opened it, so fil adds to its
+brief when to call `session_done`. The call keeps a report with the session, for `topic_show`, and
+sends it to the session that opened it. The report stands when that one is closed.
+
+What the session suggests doing next goes with its report, under a heading that leaves the decision to
+the user: the session that gets it would otherwise lose the ideas in the report, or act on them. It
+does not keep the session open, since the report holds the context to decide.
+
+Being done closes nothing: a pull request can still get a review, and only the user knows whether they
+want more. When they ask beforehand, `session_start` takes `auto_close`, and fil closes the session
+once its turn is over, whatever becomes of the one that opened it. Both need a topic, without which fil
+keeps no trace of the session.
+
+A session that works again is no longer done, so its server takes the report back when it sees it on a
+turn after a rest. Resuming the session with `session_resume` does too, and drops `auto_close`: the
+user has more to say to it, and it must not close on them. Resuming its topic keeps both.
+
 ## Messages between sessions
 
 A message says which session wrote it, and that it is not the user speaking: the agent that reads it
@@ -174,7 +194,7 @@ back.
 
 The server of each session shows two things to the user: the open pull requests of the session, and a
 summary of its topic. It looks for new ones every ten seconds, and reads their state every minute.
-It also names a session that has no name.
+It also names a session that has no name, and takes back the report of one that works again.
 What it shows expires by itself, so none of it outlives the server by more than five minutes. No
 process runs beside the sessions, and a topic without an open session has no summary.
 
@@ -300,6 +320,7 @@ be read has an unknown state: the topic is shown all the same.
   when it is not there.
 - A session open outside the backend, such as in another terminal, reads as closed.
 - A brief or a message waiting for the user is lost if the session that wrote it closes first.
+- A turn that starts and ends between two looks of the server, ten seconds apart, leaves a session done.
 - A message can mix with what the user types in the instant between the look at the input box and
   its arrival.
 - Messages rely on the look of each agent's input box, and on the `ctrl+s` shortcut of Claude Code. When fil does not

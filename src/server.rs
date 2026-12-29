@@ -32,6 +32,13 @@ use crate::topic::{InvalidName, TopicName};
 /// How often to look whether the user is done writing in a session that has a message to get.
 const WRITING_POLL: Duration = Duration::from_secs(5);
 
+/// Added to a brief: nothing else tells an agent that another session opened its own.
+const WHEN_DONE: &str = "\
+[Added by fil: another session opened this one. Once the work above is over, call `session_done` with \
+what came out of it, and what you suggest doing next. Unless the brief says otherwise, it is over when \
+nothing is left to do or to wait for here, such as the checks or the review of a pull request. A \
+discussion with the user is over when they say so.]";
+
 const INSTRUCTIONS: &str = "\
 fil groups the user's agent sessions by topic. A topic is any name the user gives to what they are \
 working on: a whole project, or an effort across several repositories. A session belongs to at most \
@@ -52,6 +59,12 @@ or to write down where it stands while they go on, that is `topic_update`.
 
 When the user is done with one session of a topic and says so, close it with `session_close`: the \
 rest of the topic stays open. To close this one, call it last: the session closes as your turn ends.
+
+A session that another one opened says it is done with `session_done`, as its brief asks. When one you \
+opened tells you so, pass its report on to the user, with every suggestion it makes: they decide, so \
+act on none before they say so. Being done does not close it: close it only if the user asks, or asked \
+beforehand for the sessions that finish. When they ask for that before you open one, set `auto_close` \
+in `session_start` instead, and never on your own.
 
 A topic is over only when the user says so, whatever the state of its sessions and pull requests: call \
 `topic_finish` then, never on your own. Tell the user which pull requests it still reports. A finished \
@@ -215,6 +228,58 @@ struct StartParams {
     /// for the user's default.
     #[serde(default)]
     model: Option<String>,
+    /// Whether it closes by itself once it says it is done. Only when the user asks for it, and only
+    /// in a topic, from which `session_resume` reopens it.
+    #[serde(default)]
+    auto_close: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DoneParams {
+    /// What came out of the work, for an agent and a user who did not follow it: what was done, the
+    /// URLs of the pull requests, and what is left to others.
+    report: String,
+    /// What you suggest doing next, one idea each, with enough context to decide without this
+    /// session. They do not keep the work from being over. What you need decided to finish it is no
+    /// suggestion: ask the user instead of calling this.
+    #[serde(default)]
+    suggestions: Vec<String>,
+}
+
+impl DoneParams {
+    /// The report with the suggestions, which are kept and sent as one text.
+    fn text(&self) -> Result<String, Refusal> {
+        let report = self.report.trim();
+        if report.is_empty() {
+            return Err(Refusal::NoReport);
+        }
+        let suggestions: Vec<_> = self
+            .suggestions
+            .iter()
+            .map(|suggestion| suggestion.trim())
+            .filter(|suggestion| !suggestion.is_empty())
+            .map(|suggestion| format!("- {suggestion}"))
+            .collect();
+        if suggestions.is_empty() {
+            return Ok(report.to_owned());
+        }
+        Ok(format!(
+            "{report}\n\nSuggestions, for the user to decide on:\n{}",
+            suggestions.join("\n")
+        ))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct Done {
+    /// The topic that keeps the report.
+    topic: String,
+    /// Whether the session that opened this one got the report. Absent when none did. `topic_show`
+    /// gives the report either way.
+    delivery: Option<Delivery>,
+    /// Whether this session closes as soon as this turn ends.
+    closes_this_session: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -499,6 +564,8 @@ struct SessionView {
     /// The directory the session started in.
     directory: String,
     state: SessionState,
+    /// What came out of its work, and what it suggests next, when it said it was done. Absent while it has work left.
+    report: Option<String>,
     /// Whether it is this session.
     current: bool,
 }
@@ -545,6 +612,16 @@ enum Refusal {
     NoTitle,
     #[error("a session needs a `title` and a `brief`")]
     NothingToDo,
+    #[error("a session is done with a `report` saying what came out of its work")]
+    NoReport,
+    #[error(
+        "this session has no topic to keep its report: tell the user that it is done, without calling this again"
+    )]
+    NoTopicToReport,
+    #[error(
+        "`auto_close` needs a topic, without which fil could not reopen the session: name a `topic`, or leave `auto_close` out"
+    )]
+    AutoCloseWithoutTopic,
     #[error("a topic is parked with a `note` saying where the work stands")]
     NoNote,
     #[error("a `{0}` cannot be blank: leave it out to keep the one the topic has")]
@@ -874,6 +951,21 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         Parameters(params): Parameters<CloseParams>,
     ) -> Result<Json<ClosedSession>, String> {
         self.close(&params).await.map(Json).map_err(refused)
+    }
+
+    #[tool(
+        description = "Says that the work of this session is over: keeps a report in its topic, and gives it to the session that opened this one. Closes this session only if it was opened with `auto_close`. Call it last, and never from a sub-agent.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn session_done(
+        &self,
+        Parameters(params): Parameters<DoneParams>,
+    ) -> Result<Json<Done>, String> {
+        self.done(&params).await.map(Json).map_err(refused)
     }
 }
 
@@ -1300,6 +1392,72 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         })
     }
 
+    async fn done(&self, params: &DoneParams) -> Result<Done, Refusal> {
+        let report = &params.text()?;
+        let id = self.caller.session().ok_or(Refusal::AnonymousCaller)?;
+        let (Some(session), Some(topic)) = (
+            self.store.session(&id).await?,
+            self.store.topic_of(&id).await?,
+        ) else {
+            return Err(Refusal::NoTopicToReport);
+        };
+        self.store.report(&id, report).await?;
+        let closes_this_session = session.auto_close && self.close_when_done().await;
+        let delivery = match &session.opened_by {
+            Some(opener) => Some(
+                self.pass_on(opener, &session, report, closes_this_session)
+                    .await,
+            ),
+            None => None,
+        };
+        tracing::info!(session = %id, topic = %topic.name, ?delivery, closes_this_session, "session done");
+        Ok(Done {
+            topic: topic.name,
+            delivery,
+            closes_this_session,
+        })
+    }
+
+    /// Whether the calling session is going to close. The report stands even when it cannot.
+    async fn close_when_done(&self) -> bool {
+        match self.close(&CloseParams { session: None }).await {
+            Ok(_) => true,
+            Err(refusal) => {
+                tracing::warn!(%refusal, "the session that is done stays open");
+                false
+            }
+        }
+    }
+
+    async fn pass_on(
+        &self,
+        opener: &str,
+        session: &Session,
+        report: &str,
+        closes: bool,
+    ) -> Delivery {
+        let state = match self.backend.states(vec![opener.to_owned()]).await {
+            Ok(states) => states.get(opener).copied(),
+            Err(error) => {
+                tracing::warn!(%error, session = opener, "state not read");
+                None
+            }
+        };
+        let what_next = if closes {
+            "It closes by itself."
+        } else {
+            "It stays open."
+        };
+        let message = format!("This session, which you opened, is done. {what_next}\n\n{report}");
+        deliver(
+            Arc::clone(&self.backend),
+            opener.to_owned(),
+            state.unwrap_or(SessionState::Unknown),
+            envelope(&session.id, Some(&session.title), &message, false),
+        )
+        .await
+    }
+
     /// A session fil can reopen, with its topic.
     async fn closable(&self, id: &str) -> Result<(Session, Topic), Refusal> {
         if let Some(topic) = self.store.topic_of(id).await? {
@@ -1379,6 +1537,12 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
             .await?
             .ok_or_else(|| Refusal::NoSuchSession(id.to_owned()))?;
         let title = session.title.clone();
+        // The user has more to say to it, so it is no longer done, and must not close on them.
+        let session = Session {
+            auto_close: false,
+            report: None,
+            ..session
+        };
         let state = match self.reopen(session, &topic).await? {
             Opened::Ready => SessionState::Waiting,
             Opened::NeedsUser => SessionState::NeedsUser,
@@ -1427,6 +1591,14 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
         {
             return Err(Refusal::OtherScope(params.directory));
         }
+        if params.auto_close && topic.is_none() {
+            return Err(Refusal::AutoCloseWithoutTopic);
+        }
+        // Without a topic, fil would have nowhere to keep the report.
+        let brief = match &topic {
+            Some(_) => format!("{brief}\n\n{WHEN_DONE}"),
+            None => brief,
+        };
         let agent = match params.agent {
             Some(agent) => agent,
             None => self.own_agent().await,
@@ -1454,6 +1626,9 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                 model: params.model,
                 reopen: false,
                 agent,
+                opened_by: self.caller.session(),
+                auto_close: params.auto_close,
+                report: None,
             };
             self.store.save_session(&session).await?;
         }
@@ -1678,6 +1853,9 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                 model: None,
                 reopen: false,
                 agent: own.or(agent).unwrap_or(AgentKind::ClaudeCode),
+                opened_by: None,
+                auto_close: false,
+                report: None,
             },
             None => {
                 let open = self.open_session(id, displayed).await?;
@@ -1689,6 +1867,9 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                     model: None,
                     reopen: false,
                     agent: open.agent,
+                    opened_by: None,
+                    auto_close: false,
+                    report: None,
                 }
             }
         };
@@ -1840,6 +2021,7 @@ impl<B: Backend + 'static, F: Forge + 'static> TopicServer<B, F> {
                     id: session.id,
                     title: session.title,
                     directory: session.directory,
+                    report: session.report,
                 })
                 .collect(),
             pull_requests,
@@ -1981,6 +2163,7 @@ mod tests {
                 title: "shared CI".to_owned(),
                 directory: absolute("/work/s1"),
                 state: SessionState::Unknown,
+                report: None,
                 current: true,
             }]
         );
@@ -3197,6 +3380,7 @@ mod tests {
             topic: topic.map(ToOwned::to_owned),
             agent: None,
             model: Some("opus".to_owned()),
+            auto_close: false,
         }
     }
 
@@ -3905,7 +4089,9 @@ mod tests {
         let mut launches = opens(&mut backend, Ok(Opened::Ready));
         backend
             .expect_send()
-            .withf(|_, message| message == "deploy it")
+            .withf(|_, message| {
+                message.starts_with("deploy it\n") && message.contains("`session_done`")
+            })
             .times(1)
             .returning(|_, _| Box::pin(async { Ok(()) }));
 
@@ -3927,6 +4113,201 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(saved.model.as_deref(), Some("opus"));
+    }
+
+    /// Has `s1` open a session in its topic, and gives the id of the new one.
+    async fn started_by_s1(pool: &SqlitePool, auto_close: bool) -> String {
+        two_sessions(pool).await;
+        let mut backend = in_states(&[]);
+        let _launches = opens(&mut backend, Ok(Opened::Ready));
+        backend
+            .expect_send()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        let params = StartParams {
+            auto_close,
+            ..brief(None)
+        };
+        let started = with_backend(pool, "s1", backend).start(params).await;
+        started.unwrap().id
+    }
+
+    fn report(report: &str) -> DoneParams {
+        DoneParams {
+            report: report.to_owned(),
+            suggestions: Vec::new(),
+        }
+    }
+
+    async fn saved(pool: &SqlitePool, id: &str) -> Session {
+        let session = Store::from(pool.clone()).session(id).await.unwrap();
+        session.unwrap()
+    }
+
+    /// Expects one message in `s1`, which has all of `parts`.
+    fn tells_s1(backend: &mut MockBackend, parts: &'static [&'static str]) {
+        backend
+            .expect_tell()
+            .withf(move |id, message| id == "s1" && parts.iter().all(|part| message.contains(part)))
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(Told::Delivered) }));
+    }
+
+    #[sqlx::test]
+    async fn a_session_that_is_done_reports_to_the_one_that_opened_it_and_stays_open(
+        pool: SqlitePool,
+    ) {
+        let id = started_by_s1(&pool, false).await;
+        let mut backend = in_states(&[("s1", SessionState::Working)]);
+        tells_s1(
+            &mut backend,
+            &["`deployment`", "not the user", "stays open", "deployed"],
+        );
+        backend.expect_close().never();
+
+        let done = with_backend(&pool, &id, backend)
+            .done(&report(" deployed "))
+            .await
+            .unwrap();
+
+        assert_eq!(done.delivery, Some(Delivery::Delivered));
+        assert!(!done.closes_this_session);
+        assert_eq!(saved(&pool, &id).await.report.as_deref(), Some("deployed"));
+    }
+
+    #[sqlx::test]
+    async fn suggestions_reach_the_session_that_opened_this_one_and_stay_in_the_topic(
+        pool: SqlitePool,
+    ) {
+        let id = started_by_s1(&pool, false).await;
+        let mut backend = in_states(&[("s1", SessionState::Waiting)]);
+        tells_s1(
+            &mut backend,
+            &["deployed", "- add an alert\n- drop the old host"],
+        );
+        let params = DoneParams {
+            suggestions: ["add an alert", " ", "drop the old host"]
+                .map(ToOwned::to_owned)
+                .to_vec(),
+            ..report("deployed")
+        };
+
+        with_backend(&pool, &id, backend)
+            .done(&params)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            saved(&pool, &id).await.report.as_deref(),
+            Some(
+                "deployed\n\nSuggestions, for the user to decide on:\n- add an alert\n- drop the old host"
+            )
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_session_opened_to_close_by_itself_does_once_done(pool: SqlitePool) {
+        let id = started_by_s1(&pool, true).await;
+        let states = [
+            ("s1", SessionState::Waiting),
+            (id.as_str(), SessionState::Working),
+        ];
+        let mut backend = in_states(&states);
+        tells_s1(&mut backend, &["closes by itself", "deployed"]);
+        backend
+            .expect_settled()
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let mut closed = closes(&mut backend);
+
+        let done = with_backend(&pool, &id, backend)
+            .done(&report("deployed"))
+            .await
+            .unwrap();
+
+        assert!(done.closes_this_session);
+        assert_eq!(closed.recv().await, Some(id.clone()));
+        assert_eq!(saved(&pool, &id).await.report.as_deref(), Some("deployed"));
+    }
+
+    #[sqlx::test]
+    async fn a_report_stands_when_the_session_that_opened_this_one_is_closed(pool: SqlitePool) {
+        let id = started_by_s1(&pool, false).await;
+        let mut backend = in_states(&[("s1", SessionState::Closed)]);
+        backend.expect_tell().never();
+
+        let done = with_backend(&pool, &id, backend)
+            .done(&report("deployed"))
+            .await
+            .unwrap();
+
+        assert_eq!(done.delivery, Some(Delivery::Closed));
+        let view = server(&pool, "s2").show(None).await.unwrap();
+        let shown = view.sessions.iter().find(|session| session.id == id);
+        assert_eq!(shown.unwrap().report.as_deref(), Some("deployed"));
+    }
+
+    #[sqlx::test]
+    async fn a_report_stands_when_the_session_cannot_close(pool: SqlitePool) {
+        let id = started_by_s1(&pool, true).await;
+
+        let done = server(&pool, &id).done(&report("deployed")).await.unwrap();
+
+        assert!(!done.closes_this_session);
+        assert_eq!(done.delivery, Some(Delivery::Failed));
+        assert_eq!(saved(&pool, &id).await.report.as_deref(), Some("deployed"));
+    }
+
+    #[sqlx::test]
+    async fn a_session_the_user_opened_is_done_without_telling_another(pool: SqlitePool) {
+        two_sessions(&pool).await;
+
+        let done = server(&pool, "s1").done(&report("deployed")).await.unwrap();
+
+        assert_eq!(done.delivery, None);
+        assert_eq!(saved(&pool, "s1").await.report.as_deref(), Some("deployed"));
+    }
+
+    #[sqlx::test]
+    async fn a_session_without_a_topic_has_nowhere_to_report(pool: SqlitePool) {
+        let result = server(&pool, "s1").done(&report("deployed")).await;
+
+        assert!(matches!(result, Err(Refusal::NoTopicToReport)));
+    }
+
+    #[sqlx::test]
+    async fn a_session_is_not_done_without_a_report(pool: SqlitePool) {
+        two_sessions(&pool).await;
+
+        let result = server(&pool, "s1").done(&report(" ")).await;
+
+        assert!(matches!(result, Err(Refusal::NoReport)));
+    }
+
+    #[sqlx::test]
+    async fn a_session_without_a_topic_cannot_be_opened_to_close_by_itself(pool: SqlitePool) {
+        let params = StartParams {
+            auto_close: true,
+            ..brief(None)
+        };
+
+        let result = server(&pool, "s1").start(params).await;
+
+        assert!(matches!(result, Err(Refusal::AutoCloseWithoutTopic)));
+    }
+
+    #[sqlx::test]
+    async fn a_resumed_session_is_no_longer_done_nor_closes_by_itself(pool: SqlitePool) {
+        let id = started_by_s1(&pool, true).await;
+        server(&pool, &id).done(&report("deployed")).await.unwrap();
+        let mut backend = in_states(&[(&id, SessionState::Closed)]);
+        let _launches = opens(&mut backend, Ok(Opened::Ready));
+
+        with_backend(&pool, "s1", backend)
+            .resume_session(&id)
+            .await
+            .unwrap();
+
+        let session = saved(&pool, &id).await;
+        assert_eq!((session.report, session.auto_close), (None, false));
     }
 
     async fn agent_started(

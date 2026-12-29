@@ -88,6 +88,12 @@ pub struct Session {
     /// Whether it was open when its topic was parked or finished, and has not been reopened since.
     pub reopen: bool,
     pub agent: AgentKind,
+    /// The session that opened it with `session_start`.
+    pub opened_by: Option<String>,
+    /// Whether it closes once it says it is done.
+    pub auto_close: bool,
+    /// What came out of its work, from when it says it is done until it works again.
+    pub report: Option<String>,
 }
 
 #[derive(Clone)]
@@ -202,8 +208,8 @@ impl Store {
 
     pub async fn sessions(&self, topic: &Topic) -> Result<Vec<Session>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT id, topic_id, title, directory, model, reopen, agent FROM sessions \
-             WHERE topic_id = ? ORDER BY title",
+            "SELECT id, topic_id, title, directory, model, reopen, agent, opened_by, auto_close, \
+             report FROM sessions WHERE topic_id = ? ORDER BY title",
         )
         .bind(topic.id)
         .fetch_all(&self.pool)
@@ -212,7 +218,8 @@ impl Store {
 
     pub async fn session(&self, id: &str) -> Result<Option<Session>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT id, topic_id, title, directory, model, reopen, agent FROM sessions WHERE id = ?",
+            "SELECT id, topic_id, title, directory, model, reopen, agent, opened_by, auto_close, \
+             report FROM sessions WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.pool)
@@ -394,6 +401,25 @@ impl Store {
         Ok(())
     }
 
+    pub async fn report(&self, session: &str, report: &str) -> Result<(), StoreError> {
+        sqlx::query("UPDATE sessions SET report = ? WHERE id = ?")
+            .bind(report)
+            .bind(session)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Takes a report back, unless the session has made another one since.
+    pub async fn withdraw_report(&self, session: &str, report: &str) -> Result<(), StoreError> {
+        sqlx::query("UPDATE sessions SET report = NULL WHERE id = ? AND report = ?")
+            .bind(session)
+            .bind(report)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn save_session(&self, session: &Session) -> Result<(), StoreError> {
         sqlx::query(include_str!("../queries/sessions/upsert.sql"))
             .bind(&session.id)
@@ -403,6 +429,9 @@ impl Store {
             .bind(&session.model)
             .bind(session.reopen)
             .bind(session.agent)
+            .bind(&session.opened_by)
+            .bind(session.auto_close)
+            .bind(&session.report)
             .execute(&self.pool)
             .await?;
         Ok(())

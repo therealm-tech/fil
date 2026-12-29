@@ -1,6 +1,6 @@
 //! What the user sees of pull requests without asking: a short list under each session, and a
-//! summary under its topic. Each session keeps its own up to date for as long as its server runs, and
-//! sees that it has a name.
+//! summary under its topic. Each session keeps its own up to date for as long as its server runs, sees
+//! that it has a name, and takes its report back when it works again.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::backend::{Backend, BackendError, Glance, Group, Health, Item, Summary};
+use crate::backend::{Backend, BackendError, Glance, Group, Health, Item, SessionState, Summary};
 use crate::caller::Caller;
 use crate::forge::{Checks, Forge, PullRequest, PullRequestState, Review};
 use crate::pull_request::PullRequestUrl;
@@ -106,6 +106,14 @@ fn of_topic(urls: &[PullRequestUrl], read: &Read) -> Option<Summary> {
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+enum Unchecked {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Backend(#[from] BackendError),
+}
+
 /// The pull requests to show, and where.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Shown {
@@ -137,6 +145,7 @@ impl<B: Backend, F: Forge> Watch<B, F> {
         let mut named = false;
         let mut displays = true;
         let mut followed = None;
+        let mut settled = None;
         loop {
             self.caller.follow(&*self.backend).await;
             let Some(session) = self.caller.session() else {
@@ -146,6 +155,7 @@ impl<B: Backend, F: Forge> Watch<B, F> {
                 named = false;
                 read_at = None;
                 waiting = None;
+                settled = None;
                 followed = Some(session.clone());
             }
             if !named {
@@ -154,6 +164,9 @@ impl<B: Backend, F: Forge> Watch<B, F> {
                     Err(BackendError::Unsupported) => return,
                     Err(error) => tracing::debug!(%error, "session not named"),
                 }
+            }
+            if let Err(error) = self.withdraw_report(&session, &mut settled).await {
+                tracing::debug!(%error, "report not checked");
             }
             if !displays {
                 tokio::time::sleep(POLL).await;
@@ -193,6 +206,32 @@ impl<B: Backend, F: Forge> Watch<B, F> {
             }
         };
         self.backend.name(session.to_owned(), title).await
+    }
+
+    /// Takes the report of a session back once it works again. It is made in the middle of a turn, so
+    /// only work that follows a rest counts: `settled` is the report the session last rested on.
+    async fn withdraw_report(
+        &self,
+        session: &str,
+        settled: &mut Option<String>,
+    ) -> Result<(), Unchecked> {
+        let known = self.store.session(session).await?;
+        let Some(report) = known.and_then(|session| session.report) else {
+            return Ok(());
+        };
+        let states = self.backend.states(vec![session.to_owned()]).await?;
+        match states.get(session) {
+            Some(SessionState::Waiting) => *settled = Some(report),
+            Some(SessionState::Working | SessionState::NeedsUser)
+                if settled.as_ref() == Some(&report) =>
+            {
+                self.store.withdraw_report(session, &report).await?;
+                *settled = None;
+                tracing::info!(session, "session at work again, no longer done");
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     async fn shown(&self, session: &str) -> Result<Shown, StoreError> {
@@ -409,6 +448,9 @@ mod tests {
                 model: None,
                 reopen: false,
                 agent: AgentKind::ClaudeCode,
+                opened_by: None,
+                auto_close: false,
+                report: None,
             };
             store.save_session(&session).await.unwrap();
         }
@@ -469,6 +511,9 @@ mod tests {
             id: "s1".to_owned(),
             topic_id: topic.id,
             agent: AgentKind::ClaudeCode,
+            opened_by: None,
+            auto_close: false,
+            report: None,
             title: "shared CI".to_owned(),
             directory: "/".to_owned(),
             model: None,
@@ -504,6 +549,9 @@ mod tests {
             id: "s1".to_owned(),
             topic_id: topic.id,
             agent: AgentKind::ClaudeCode,
+            opened_by: None,
+            auto_close: false,
+            report: None,
             title: "shared CI".to_owned(),
             directory: "/".to_owned(),
             model: None,
@@ -600,5 +648,65 @@ mod tests {
         let stopped = tokio::time::timeout(Duration::from_secs(5), watch.run()).await;
 
         assert_eq!(stopped, Ok(()));
+    }
+
+    /// What is left of the report of `s1` after its server saw it go through `states`.
+    async fn report_after(pool: SqlitePool, states: Vec<SessionState>) -> Option<String> {
+        let store = Store::from(pool);
+        let name = TopicName::parse("SBOM").unwrap();
+        store.create_topic("", &name, "").await.unwrap();
+        let session = Session {
+            id: "s1".to_owned(),
+            topic_id: store.topic("", &name).await.unwrap().unwrap().id,
+            title: "deployment".to_owned(),
+            directory: "/".to_owned(),
+            model: None,
+            reopen: false,
+            agent: AgentKind::ClaudeCode,
+            opened_by: None,
+            auto_close: false,
+            report: Some("deployed".to_owned()),
+        };
+        store.save_session(&session).await.unwrap();
+        let mut backend = MockBackend::new();
+        let looks = states.len();
+        let mut left = states.into_iter();
+        backend.expect_states().returning(move |_| {
+            let states = HashMap::from([("s1".to_owned(), left.next().unwrap())]);
+            Box::pin(async { Ok(states) })
+        });
+        let watch = Watch {
+            store: store.clone(),
+            backend: Arc::new(backend),
+            forge: Arc::new(MockForge::new()),
+            caller: caller("s1"),
+        };
+        let mut settled = None;
+        for _ in 0..looks {
+            watch.withdraw_report("s1", &mut settled).await.unwrap();
+        }
+        store.session("s1").await.unwrap().unwrap().report
+    }
+
+    #[sqlx::test]
+    async fn a_session_at_work_again_is_no_longer_done(pool: SqlitePool) {
+        let states = vec![
+            SessionState::Working,
+            SessionState::Waiting,
+            SessionState::Working,
+        ];
+
+        let report = report_after(pool, states).await;
+
+        assert_eq!(report, None);
+    }
+
+    #[sqlx::test]
+    async fn the_turn_that_makes_a_report_does_not_take_it_back(pool: SqlitePool) {
+        let states = vec![SessionState::Working, SessionState::Waiting];
+
+        let report = report_after(pool, states).await;
+
+        assert_eq!(report.as_deref(), Some("deployed"));
     }
 }
