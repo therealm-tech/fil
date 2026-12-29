@@ -208,6 +208,8 @@ takes [herdr](#herdr) or [herdr-core](#herdr-core).
 - "Tell the other sessions of this topic that the API changed."
 - "Ask the API session which format it returns."
 - "Close the API session, it is done."
+- "Open a session in each of these repositories to add the SBOM, and close them as they finish."
+- "Which sessions of this topic are done?"
 - "Note where we are in this topic, I may have to reboot."
 - "Rename this topic to supply chain."
 - "Park this topic."
