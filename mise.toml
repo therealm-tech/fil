@@ -21,7 +21,7 @@ trivy = "0.77.0"
 uv = "0.14.0"
 # Links the static Linux binaries of a release.
 zig = { version = "0.17.1", os = ["linux"] }
-zizmor = "1.33.1"
+zizmor = "1.34.0"
 
 [settings]
 lockfile = true
